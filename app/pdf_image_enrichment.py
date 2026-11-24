@@ -183,6 +183,7 @@ async def enrich_package_images(
     cache_root: Path | None = None,
     trace_callback: Callable[[dict[str, Any]], None] | None = None,
     role: str | None = None,
+    allowed_assets: set[str] | None = None,
 ) -> dict[str, Any]:
     """Recognize chart/figure assets via VLM and backfill structured Markdown."""
     raw_reader = str(package.get("reader_markdown") or "")
@@ -197,6 +198,8 @@ async def enrich_package_images(
         if block.get("kind") != "image":
             continue
         asset = str(block.get("asset") or "")
+        if allowed_assets is not None and asset not in allowed_assets:
+            continue
         image_bytes = assets.get(asset)
         if not asset or not image_bytes:
             continue

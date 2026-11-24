@@ -1514,3 +1514,41 @@ def test_generic_compare_proceeds_with_rows_when_one_side_unresolved_structure()
     assert len(module["checks"]) == 2
     assert any(c["status"] == "MISMATCH" and c["field_key"] == "fair_value" for c in module["checks"])
     assert any(c["status"] == "MATCH" and c["field_key"] == "nav_ratio" for c in module["checks"])
+
+
+def test_protocol_scope_canonicalization_matches_bilingual_index_active_without_conflating_scopes():
+    def stock(code: str, inv: str, mkt: str = "domestic"):
+        return {
+            "label": f"股票{code}", "stock_name": f"股票{code}", "stock_code": code,
+            "market_scope": mkt, "investment_scope": inv,
+            "fields": {"fair_value": value("100"), "quantity": value("10", "股"), "ratio_of_net_assets": value("1", "%")},
+        }
+
+    left = document(stock_rows=[stock("600519", "index", "unknown"), stock("688775", "active", "unknown")])
+    right = document(stock_rows=[stock("600519", "指数投资", "境内"), stock("688775", "积极投资", "境内")])
+    matched = module_result(compare_documents(left, right), "investment.stock_holdings")
+    assert matched["status"] == "MATCH"
+    assert matched["differences"] == []
+
+    conflicting = document(stock_rows=[stock("600519", "积极投资", "境内")])
+    unresolved = module_result(compare_documents(document(stock_rows=[stock("600519", "index", "境内")]), conflicting), "investment.stock_holdings")
+    assert unresolved["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_empty_disclosures_treat_omitted_scope_and_explicit_all_as_equivalent():
+    from app.comparison import _match_empty_disclosures
+
+    left_disclosures = [
+        {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all"}, "quote": "无。", "page": 52},
+    ]
+    right_disclosures = [
+        {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all", "investment_scope": "all", "market_scope": "all"}, "quote": "无。", "page": 86},
+    ]
+    pairs = _match_empty_disclosures(
+        {"status": "EXTRACTED", "disclosures": left_disclosures},
+        {"status": "EXTRACTED", "disclosures": right_disclosures},
+        {"scope_fields": ["investment_scope", "market_scope"], "period_fields": ["period_end"]},
+    )
+    assert len(pairs) == 1
+    assert pairs[0][0]["status"] == "NO_DATA"
+    assert pairs[0][1]["status"] == "NO_DATA"

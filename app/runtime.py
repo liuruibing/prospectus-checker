@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -165,8 +166,10 @@ class ComparisonState(TypedDict, total=False):
     context: Any
     payload: dict[str, Any]
     preflight: dict[str, Any]
+    convert_fn: Any
     prospectus: dict[str, Any]
     periodic_report: dict[str, Any]
+    performance_output: tuple[list[dict[str, Any]], dict[str, Any]]
     result: dict[str, Any]
 
 
@@ -527,6 +530,7 @@ async def _compare_semantic_facts(context, prospectus, periodic_report, snapshot
 
 async def _check_performance(
     context: WorkflowContext, payload: dict[str, Any], preflight: dict[str, Any],
+    *, convert_fn: Callable[[bytes], Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     report_facts = preflight.get("periodic_report") or {}
     report_stub = _performance_document({}, report_facts, "periodic_report")
@@ -588,12 +592,15 @@ async def _check_performance(
         if not eligible:
             return skipped, {}
 
+        convert_kwargs = {"convert_fn": convert_fn} if convert_fn is not None else {}
+
         async def extract_prospectus() -> dict[str, Any]:
             doc = await analyze_document(
                 filename=str(payload["prospectus_filename"]), content=payload["prospectus_content"],
                 role="prospectus", provider=context.provider,
                 force_refresh=bool(payload.get("force_refresh", False)),
                 trace_callback=make_trace("performance/"), rule_snapshot=snapshot,
+                **convert_kwargs,
             )
             return _performance_document(doc, preflight.get("prospectus") or {}, "prospectus")
 
@@ -606,6 +613,7 @@ async def _check_performance(
                 role="periodic_report", provider=context.provider,
                 force_refresh=bool(payload.get("force_refresh", False)),
                 trace_callback=make_trace("performance/"), rule_snapshot=snapshot,
+                **convert_kwargs,
             ))
         for item in historical_items:
             role_id = str(item.get("role") or "")
@@ -617,6 +625,7 @@ async def _check_performance(
                     force_refresh=bool(payload.get("force_refresh", False)),
                     trace_callback=make_trace(f"performance/{role_id}/", role_override=role_id),
                     rule_snapshot=snapshot,
+                    **convert_kwargs,
                 ))
 
         gathered = await asyncio.gather(extract_prospectus(), *ref_tasks)
@@ -702,7 +711,17 @@ class InvestmentComparisonWorkflow:
             return {"preflight": result}
 
         async def start_analysis(state: ComparisonState) -> dict[str, Any]:
-            return {}
+            conversion_tasks: dict[str, asyncio.Task[Any]] = {}
+
+            async def shared_convert(pdf_bytes: bytes) -> dict[str, Any]:
+                key = hashlib.sha256(pdf_bytes).hexdigest()
+                task = conversion_tasks.get(key)
+                if task is None:
+                    task = asyncio.create_task(run_pdf(verified_conversion, pdf_bytes))
+                    conversion_tasks[key] = task
+                return await task
+
+            return {"convert_fn": shared_convert}
 
         async def reject_incompatible(state: ComparisonState) -> dict[str, Any]:
             context, payload, preflight_result = state["context"], state["payload"], state["preflight"]
@@ -763,6 +782,7 @@ class InvestmentComparisonWorkflow:
                 force_refresh=bool(payload.get("force_refresh", False)),
                 trace_callback=getattr(context, "trace_callback", None),
                 rule_snapshot=payload.get("rule_snapshot"),
+                convert_fn=state.get("convert_fn"),
             )
             get_stream_writer()({
                 "event": "workflow.progress",
@@ -784,12 +804,22 @@ class InvestmentComparisonWorkflow:
                 force_refresh=bool(payload.get("force_refresh", False)),
                 trace_callback=getattr(context, "trace_callback", None),
                 rule_snapshot=payload.get("rule_snapshot"),
+                convert_fn=state.get("convert_fn"),
             )
             get_stream_writer()({
                 "event": "workflow.progress",
                 "data": {"runId": getattr(context, "run_id", None), "stage": "periodic_report", "step_status": "completed", "message": "定期报告识别完成"},
             })
             return {"periodic_report": result}
+
+        async def analyze_performance(state: ComparisonState) -> dict[str, Any]:
+            output = await _check_performance(
+                state["context"],
+                state["payload"],
+                state["preflight"],
+                convert_fn=state.get("convert_fn"),
+            )
+            return {"performance_output": output}
 
         async def compare(state: ComparisonState) -> dict[str, Any]:
             context = state["context"]
@@ -808,7 +838,9 @@ class InvestmentComparisonWorkflow:
                 execution_plans=snapshot.get("execution_plans"),
                 semantic_pairs=pairs,
             )
-            performance, historical_docs = await _check_performance(context, payload, state["preflight"])
+            performance, historical_docs = state.get("performance_output") or await _check_performance(
+                context, payload, state["preflight"], convert_fn=state.get("convert_fn"),
+            )
             result["modules"].extend(performance)
             result["documents"].update(historical_docs)
             result["difference_count"] += sum(
@@ -843,6 +875,7 @@ class InvestmentComparisonWorkflow:
         graph.add_node("reject_incompatible", reject_incompatible)
         graph.add_node("analyze_prospectus", analyze_prospectus)
         graph.add_node("analyze_periodic_report", analyze_periodic_report)
+        graph.add_node("analyze_performance", analyze_performance)
         graph.add_node("compare", compare)
         graph.add_edge(START, "load_inputs")
         graph.add_edge("load_inputs", "preflight")
@@ -854,8 +887,10 @@ class InvestmentComparisonWorkflow:
         graph.add_edge("reject_incompatible", END)
         graph.add_edge("start_analysis", "analyze_prospectus")
         graph.add_edge("start_analysis", "analyze_periodic_report")
+        graph.add_edge("start_analysis", "analyze_performance")
         graph.add_edge("analyze_prospectus", "compare")
         graph.add_edge("analyze_periodic_report", "compare")
+        graph.add_edge("analyze_performance", "compare")
         graph.add_edge("compare", END)
         self._graph = graph.compile()
 

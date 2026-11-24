@@ -256,6 +256,27 @@ def test_source_gaps_ignores_page_image_links_in_plain_text_completeness_scan():
     assert source_gaps(context, records, rule) == []
 
 
+def test_source_gaps_ignores_parenthesized_subheading_without_hash():
+    context = {
+        "section_markdown": (
+            "（3）其他资产构成\n"
+            "<table>\n"
+            "<tr><td>序号</td><td>名称</td><td>金额（元）</td></tr>\n"
+            "<tr><td>1</td><td>存出保证金</td><td>100.00</td></tr>\n"
+            "</table>"
+        )
+    }
+    records = {
+        "row-1": {
+            "cells": ["1", "存出保证金", "100.00"],
+            "fields": {"amount": {"raw_text": "100.00"}},
+        }
+    }
+    rule = {"fields": ["amount"]}
+
+    assert source_gaps(context, records, rule) == []
+
+
 def test_merged_header_columns_bind_to_body_cells_by_horizontal_geometry():
     rule = INDUSTRY_RULE
     table = {
@@ -443,3 +464,63 @@ def test_table_fast_path_groups_logical_tables_and_expands_rows():
     assert bound["rows"][34]["investment_scope"] == "指数投资"
     assert bound["rows"][35]["investment_scope"] == "积极投资"
     assert bound["rows"][0]["fields"]["fair_value"]["raw_text"] == "1,000.00"
+
+
+def test_table_fast_path_supports_generic_identity_fields():
+    from app.chapter_sources import (
+        bind_sources,
+        can_use_table_fast_path,
+        expand_table_classifications,
+        table_classification_groups,
+    )
+
+    generic_rule = {
+        "rule_id": "investment.generic_contracts",
+        "title": "衍生品合约明细",
+        "fields": ["market_value"],
+        "field_operations": {"market_value": "decimal"},
+        "row_matching": {
+            "identity_fields": ["contract_code", "contract_name"],
+            "scope_fields": ["market_scope"],
+            "required_scope_fields": [],
+            "hierarchy_fields": [],
+            "fallback_identity_fields": [],
+        },
+    }
+    records = {}
+    for index in range(1, 42):
+        code = f"IF25{index:02d}"
+        name = f"股指合约{index}"
+        records[f"p1_t0_r{index}"] = {
+            "source_id": f"p1_t0_r{index}",
+            "page": 1,
+            "source_ref": {"table": 0, "row": index},
+            "mapping": {"contract_code": 0, "contract_name": 1, "market_value": 2},
+            "cells": [code, name, "500.00"],
+            "fields": {
+                "contract_code": {"raw_text": code, "normalized_value": code},
+                "contract_name": {"raw_text": name, "normalized_value": name},
+                "market_value": {"raw_text": "500.00", "normalized_value": "500.00"},
+            },
+            "cell_boxes": {k: [0.0, 0.0, 10.0, 10.0] for k in ("contract_code", "contract_name", "market_value")},
+        }
+
+    assert can_use_table_fast_path(records, generic_rule) is True
+    tables = {1: [{"matrix": [["合约代码", "合约名称", "合约市值"]]}]}
+    groups = table_classification_groups({"section_markdown": "### 衍生品合约明细"}, records, tables)
+    expanded = expand_table_classifications(
+        {
+            "found": True,
+            "scope": {"disclosure_scope": "all"},
+            "table_classifications": [{"table_id": groups[0]["table_id"], "market_scope": "境内"}],
+        },
+        groups,
+        records,
+        generic_rule,
+    )
+    assert expanded["rows"][0]["row_key"] == "IF2501"
+    assert expanded["rows"][0]["row_label"] == "股指合约1"
+    assert expanded["rows"][0]["market_scope"] == "境内"
+    bound = bind_sources(expanded, records, generic_rule)
+    assert bound["source_warnings"] == []
+    assert len(bound["rows"]) == 41

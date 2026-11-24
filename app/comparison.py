@@ -22,6 +22,29 @@ _UNIT_ALIASES = {
 }
 
 
+_PROTOCOL_SCOPE_ALIASES = {
+    "domestic": "境内",
+    "中国境内": "境内",
+    "境内投资": "境内",
+    "境内股票": "境内",
+    "hk_connect": "港股通",
+    "stock_connect": "港股通",
+    "港股通投资": "港股通",
+    "港股通投资股票": "港股通",
+    "overseas": "境外",
+    "foreign": "境外",
+    "境外投资": "境外",
+    "index": "指数投资",
+    "passive": "指数投资",
+    "指数": "指数投资",
+    "指数股票": "指数投资",
+    "active": "积极投资",
+    "主动": "积极投资",
+    "积极": "积极投资",
+    "积极股票": "积极投资",
+}
+
+
 def _canonical_unit(unit: Any) -> str:
     value = normalize_text(str(unit or "")).lower()
     return _UNIT_ALIASES.get(value, value)
@@ -31,18 +54,20 @@ def _disclosure_key(disclosure: dict[str, Any], matching: dict[str, Any]) -> tup
     scope = disclosure.get("scope")
     if not period or not isinstance(scope, dict) or not scope:
         return None
-    normalized = tuple(sorted((normalize_text(key), normalize_text(value)) for key, value in scope.items()))
+    normalized = tuple(sorted(
+        (normalize_text(key), _canonical_scope(value, normalize_text(key), matching))
+        for key, value in scope.items()
+    ))
     if any(not key or not value or value.casefold() in {"unknown", "未知", "不确定"} for key, value in normalized):
         return None
     declared = set(matching.get("scope_fields", []))
     if disclosure.get("status") == "NO_DATA":
         normalized = tuple(
             (key, value) for key, value in normalized
-            if key not in {"disclosure_scope", "limit"} and (key in declared or value != "all")
+            if key not in {"disclosure_scope", "limit"} and value != "all"
         )
     else:
-        declared.add("limit")
-        normalized = tuple((key, value) for key, value in normalized if key in declared or value != "all")
+        normalized = tuple((key, value) for key, value in normalized if value != "all")
     return period, repr(normalized)
 
 
@@ -235,7 +260,10 @@ def _identity_equivalence_map(matching: dict[str, Any]) -> dict[str, str]:
 def _canonical_scope(value: Any, field: str, matching: dict[str, Any]) -> str:
     normalized = normalize_text(value)
     groups = matching.get("scope_equivalence_groups", {}).get(field, [])
-    return _equivalence_map(groups).get(normalized, normalized)
+    declared = _equivalence_map(groups)
+    if normalized in declared:
+        return declared[normalized]
+    return _PROTOCOL_SCOPE_ALIASES.get(normalized, normalized)
 
 
 def _canonical_row_name(value: Any, matching: dict[str, Any]) -> str:

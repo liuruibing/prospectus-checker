@@ -94,6 +94,23 @@ def test_enrich_package_images_degrades_gracefully_on_error(tmp_path: Path) -> N
     assert all(item["status"] == "FAILED" for item in result["image_extractions"])
 
 
+def test_enrich_package_images_respects_allowed_assets_scope(tmp_path: Path) -> None:
+    pkg = _sample_package(tmp_path / "archive-scoped")
+    provider = _FakeVisionProvider({
+        "p0002-image1.png": "| 资产类别 | 占比 |\n|---|---:|\n| 权益投资 | 99.13% |",
+    })
+    skipped = asyncio.run(enrich_package_images(pkg, provider=provider, allowed_assets=set()))
+    assert len(provider.calls) == 0
+    assert skipped["image_extractions"] == []
+
+    scoped = asyncio.run(
+        enrich_package_images(pkg, provider=provider, allowed_assets={"assets/p0002-image1.png"})
+    )
+    assert len(provider.calls) == 1
+    assert "p0002-image1.png" in provider.calls[0]["user_prompt"]
+    assert len(scoped["image_extractions"]) == 1
+
+
 def test_enrich_catalogue_reader_context_updates_units(tmp_path: Path) -> None:
     pkg = _sample_package(tmp_path / "archive-cat")
     provider = _FakeVisionProvider({

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import hashlib
 import json
 import os
@@ -106,6 +107,20 @@ def _alias_spans(line: str, aliases: list[str]) -> list[tuple[int, int]]:
     return merged
 
 
+def _parenthesized_subheading(text: str) -> str | None:
+    """Extract title from standalone parenthesized sub-item headings like '(4) 标题'."""
+    cleaned = unicodedata.normalize("NFKC", re.sub(r"</?u>|[*_`]", "", text.strip(), flags=re.I))
+    if re.search(r"(?:\.{3,}|…{2,})\s*\d+\s*$", cleaned) or "|" in cleaned:
+        return None
+    match = re.match(r"^\(\d{1,3}\)\s*(\S.*)$", cleaned)
+    if not match:
+        return None
+    title = match.group(1).strip()
+    if len(title) > 80 or title.endswith(("。", "；", ";")):
+        return None
+    return title
+
+
 def _heading_alias_spans(lines: list[str], index: int, aliases: list[str]) -> list[tuple[int, int]]:
     """Match a heading, never a body sentence that merely mentions a section alias."""
     parsed = parse_heading(lines[index])
@@ -114,6 +129,8 @@ def _heading_alias_spans(lines: list[str], index: int, aliases: list[str]) -> li
         title = info[2].strip()
     elif parsed:
         title = parsed.title.strip()
+    elif subheading := _parenthesized_subheading(lines[index]):
+        title = subheading
     else:
         # Unnumbered, unmarked titles are accepted only when the entire line
         # is the configured title. A phrase embedded in prose must not start
@@ -164,16 +181,25 @@ def _heading_alias_spans(lines: list[str], index: int, aliases: list[str]) -> li
     return []
 
 
-def _heading_alias_specificity(lines: list[str], index: int, aliases: list[str]) -> int:
+def _heading_alias_specificity(
+    lines: list[str],
+    index: int,
+    aliases: list[str],
+    *,
+    shared_aliases: set[str] | None = None,
+) -> int:
     """Measure how much configured section wording is evidenced by a heading."""
     if not _heading_alias_spans(lines, index, aliases):
         return 0
     info = _heading_info(lines, index)
-    title = info[2] if info else lines[index]
+    title = info[2] if info else (_parenthesized_subheading(lines[index]) or lines[index])
     compact_title, _ = _compact_with_offsets(title)
     matches = {_compact_with_offsets(alias)[0] for alias in aliases
                if _heading_alias_spans(lines, index, [alias])}
-    return max((min(len(compact_title), len(alias)) for alias in matches), default=0)
+    specific = [alias for alias in matches if not shared_aliases or alias not in shared_aliases]
+    pool = specific or list(matches)
+    base = max((min(len(compact_title), len(alias)) for alias in pool), default=0)
+    return base + (100 if specific else 0)
 
 
 def _heading_depth(text: str) -> int | None:
@@ -372,20 +398,37 @@ def _sections_from_markdown(
         info = _heading_info(lines, candidate[0])
         return info[0] if info and info[0].isdigit() else None
 
+    alias_rule_counts = Counter(
+        compact_alias
+        for aliases in rule_aliases.values()
+        for alias in aliases
+        if (compact_alias := _compact_with_offsets(alias)[0])
+    )
+    shared_aliases = {alias for alias, count in alias_rule_counts.items() if count > 1}
     selected: dict[str, list[tuple[int, int, int, str]]] = {}
     for rule in rules:
         options = [candidate for candidate in candidates if candidate[3] == rule["rule_id"]]
         if options:
+            aliases = rule_aliases[rule["rule_id"]]
+            specificity = {
+                candidate: _heading_alias_specificity(
+                    lines, candidate[0], aliases, shared_aliases=shared_aliases,
+                )
+                for candidate in options
+            }
             fields = (execution_plans or {})[rule["rule_id"]]["comparison"]["fields"]
             if fields and all(field.get("operation") == "semantic" for field in fields):
                 ordered_options = sorted(options)
-                numbers = {candidate: (_heading_info(lines, candidate[0]) or ("",))[0]
-                           for candidate in ordered_options}
+                numbers = {
+                    candidate: re.sub(r"[、.]+$", "", str((_heading_info(lines, candidate[0]) or ("",))[0]))
+                    for candidate in ordered_options
+                }
                 options = [
                     candidate for candidate in ordered_options
                     if not any(
                         prior[0] < candidate[0] and numbers[prior]
-                        and numbers[candidate].startswith(numbers[prior] + ".")
+                        and not (specificity[prior] < 100 and specificity[candidate] >= 100)
+                        and numbers[candidate].startswith((numbers[prior] + ".", numbers[prior] + "、"))
                         for prior in ordered_options
                     )
                 ]
@@ -410,10 +453,21 @@ def _sections_from_markdown(
                 if picked:
                     selected[rule["rule_id"]] = picked
                     continue
-            aliases = rule_aliases[rule["rule_id"]]
-            specificity = {candidate: _heading_alias_specificity(lines, candidate[0], aliases)
-                           for candidate in options}
-            most_specific = max(specificity.values())
+            structural_specific = [
+                candidate for candidate in options
+                if _heading_depth_at(lines, candidate[0]) is not None
+                and specificity[candidate] >= 100
+            ]
+            if structural_specific:
+                options = [
+                    candidate for candidate in options
+                    if not (
+                        _heading_depth_at(lines, candidate[0]) is None
+                        and _parenthesized_subheading(lines[candidate[0]])
+                        and any(parent[0] < candidate[0] <= parent[0] + 25 for parent in structural_specific)
+                    )
+                ]
+            most_specific = max(specificity[candidate] for candidate in options)
             options = [candidate for candidate in options if specificity[candidate] == most_specific]
             best_score = max(score(candidate) for candidate in options)
             if best_score >= 0:
@@ -464,6 +518,9 @@ def _sections_from_markdown(
     for start_line, start_offset, _, rule_id in ordered:
         prefix = lines[start_line][:start_offset]
         depth = _heading_depth_at(lines, start_line) or _heading_depth(lines[start_line][start_offset:]) or _heading_depth(prefix)
+        start_paren = _parenthesized_subheading(lines[start_line])
+        if depth is None and start_paren:
+            depth = 2
         boundaries = [(line_no,offset) for line_no,offset,_,other_id in ordered
                       if other_id!=rule_id and (line_no,offset)>(start_line,start_offset)]
         start_info = _heading_info(lines, start_line)
@@ -1008,8 +1065,12 @@ def capture_investment_rule_snapshot(scope: str = "investment") -> dict[str, Any
 
 
 def _table_header_text(value: Any) -> str:
-    # Remove circled footnote markers before NFKC converts them to digits.
-    return _normal(re.sub(r"[①-⑳㉑-㉟㊱-㊿]+$", "", str(value or "").strip()))
+    # Remove circled footnote markers before NFKC converts them to digits, then
+    # strip trailing column-index annotations like "(1)" or "（3）" while
+    # preserving formula headers such as "(1)-(3)".
+    cleaned = re.sub(r"[①-⑳㉑-㉟㊱-㊿]+$", "", str(value or "").strip())
+    cleaned = re.sub(r"(?<=[\u3400-\u9fffA-Za-z%％‰])\s*[（(]\s*\d{1,2}\s*[)）]\s*$", "", cleaned)
+    return _normal(cleaned)
 
 
 def _header_column_maps(
@@ -1224,6 +1285,81 @@ def _referenced_bbox(tables, header_maps, page, rule_id, label, raw_value, field
 
 
 
+def _matching_table_rows(
+    table_cache: dict[int, list[dict[str, Any]]] | None,
+    page_number: int,
+    quote: str,
+    *,
+    anchor: str = "",
+) -> list[tuple[list[Any], list[Any], str]]:
+    if not table_cache or not quote:
+        return []
+    matches: list[tuple[list[Any], list[Any], str]] = []
+    for table in table_cache.get(page_number, []):
+        matrix = table.get("matrix") or []
+        cells_by_row = table.get("cells_by_row") or []
+        for row_idx, row in enumerate(matrix):
+            row_joined = " ".join(str(cell or "").strip() for cell in row if cell is not None)
+            matched = _contains(row_joined, quote)
+            if not matched and row_idx > 0:
+                for hdr_count in range(1, min(3, row_idx) + 1):
+                    hdr_joined = " ".join(
+                        str(cell or "").strip()
+                        for hdr_row in matrix[:hdr_count]
+                        for cell in hdr_row
+                        if cell is not None
+                    )
+                    if _contains(f"{hdr_joined} {row_joined}", quote):
+                        matched = True
+                        break
+            if matched:
+                cells_row = cells_by_row[row_idx] if row_idx < len(cells_by_row) else []
+                matches.append((row, cells_row, row_joined))
+    if len(matches) > 1 and anchor:
+        anchored = [item for item in matches if _contains(item[2], anchor)]
+        if anchored:
+            matches = anchored
+    return matches
+
+
+def _table_quote_bbox(
+    table_cache: dict[int, list[dict[str, Any]]] | None,
+    page_number: int,
+    quote: str,
+    row_label: str,
+    raw_value: str,
+    field_key: str | None,
+) -> list[float] | None:
+    matches = [item for item in _matching_table_rows(table_cache, page_number, quote, anchor=row_label) if item[1]]
+    if len(matches) != 1:
+        return None
+    row_values, cells_row, row_joined = matches[0]
+    if field_key is None:
+        if row_label and not _contains(row_joined, row_label):
+            return None
+        rects = [fitz.Rect(cell) for cell in cells_row if cell is not None]
+        if not rects:
+            return None
+        merged = fitz.Rect(rects[0])
+        for rect in rects[1:]:
+            merged |= rect
+        return _rect_array(merged)
+    target = _normal(raw_value)
+    if not target:
+        return None
+    exact_cols = [
+        idx for idx, cell in enumerate(row_values)
+        if idx < len(cells_row) and cells_row[idx] is not None and _normal(cell) == target
+    ]
+    cols = exact_cols if exact_cols else [
+        idx for idx, cell in enumerate(row_values)
+        if idx < len(cells_row) and cells_row[idx] is not None and _contains(str(cell or ""), raw_value)
+    ]
+    if len(cols) != 1:
+        return None
+    return _rect_array(fitz.Rect(cells_row[cols[0]]))
+
+
 def _evidence(
     document: Any,
     pages: list[dict[str, Any]],
@@ -1277,7 +1413,14 @@ def _evidence(
             bbox = _table_bbox(table_cache, header_maps, page_number, rule_id, row_label, raw_value, field_key)
             if bbox:
                 return {"page": page_number, "quote": quote, "bbox": bbox, "page_width": page_info["width"], "page_height": page_info["height"], "status": "LOCATED"}
-    if not _contains(page_info["text"], quote):
+    if not (_contains(page_info["text"], quote) or _contains(_strip_page_number_lines(page_info["text"]), quote)):
+        fallback_bbox = _table_quote_bbox(table_cache, page_number, quote, row_label, raw_value, field_key)
+        if fallback_bbox:
+            return {
+                "page": page_number, "quote": quote, "bbox": fallback_bbox,
+                "page_width": page_info["width"], "page_height": page_info["height"],
+                "status": "LOCATED",
+            }
         return {"page": page_number, "quote": quote, "bbox": None, "page_width": page_info["width"], "page_height": page_info["height"], "status": "UNVERIFIED"}
     if field_key is None and row_label and not _contains(quote, row_label):
         return {"page": page_number, "quote": quote, "bbox": None, "page_width": page_info["width"], "page_height": page_info["height"], "status": "UNVERIFIED"}
@@ -1291,6 +1434,9 @@ def _evidence(
         quote_rects = page.search_for(quote, quads=False)
         rects = quote_rects if len(quote_rects) == 1 else []
     if len(rects) != 1:
+        fallback_bbox = _table_quote_bbox(table_cache, page_number, quote, row_label, raw_value, field_key)
+        if fallback_bbox:
+            return {"page": page_number, "quote": quote, "bbox": fallback_bbox, "page_width": page_info["width"], "page_height": page_info["height"], "status": "LOCATED"}
         return {"page": page_number, "quote": quote, "bbox": None, "page_width": page_info["width"], "page_height": page_info["height"], "status": "QUOTE_ONLY"}
     return {"page": page_number, "quote": quote, "bbox": _rect_array(rects[0]), "page_width": page_info["width"], "page_height": page_info["height"], "status": "LOCATED"}
 
@@ -1390,29 +1536,61 @@ def _row_evidence_from_field_cells(
         same_pages = {p for p, _, _ in located_boxes}
         if len(same_pages) == 1 and located_boxes:
             page = next(iter(same_pages))
-            if 1 <= page <= len(pages) and max(b[1] for _, b, _ in located_boxes) - min(b[1] for _, b, _ in located_boxes) <= 30:
+            if 1 <= page <= len(pages):
                 page_info = pages[page - 1]
-                if _normal(row_label) in _normal(page_info.get("text") or ""):
-                    y0 = min(b[1] for _, b, _ in located_boxes) - 8
-                    y1 = max(b[3] for _, b, _ in located_boxes) + 8
-                    band_words = [
-                        w[4] for w in (page_info.get("words") or [])
-                        if len(w) >= 5 and w[3] >= y0 and w[1] <= y1
-                    ]
-                    if _normal(row_label) in _normal("".join(band_words)):
-                        return {
-                            "page": page,
-                            "quote": row_label,
-                            "bbox": _rect_array(fitz.Rect(
-                                min(b[0] for _, b, _ in located_boxes),
-                                min(b[1] for _, b, _ in located_boxes),
-                                max(b[2] for _, b, _ in located_boxes),
-                                max(b[3] for _, b, _ in located_boxes),
-                            )),
-                            "page_width": page_info["width"],
-                            "page_height": page_info["height"],
-                            "status": "LOCATED",
-                        }
+                if max(b[1] for _, b, _ in located_boxes) - min(b[1] for _, b, _ in located_boxes) <= 30:
+                    if _normal(row_label) in _normal(page_info.get("text") or ""):
+                        y0 = min(b[1] for _, b, _ in located_boxes) - 8
+                        y1 = max(b[3] for _, b, _ in located_boxes) + 8
+                        band_words = [
+                            w[4] for w in (page_info.get("words") or [])
+                            if len(w) >= 5 and w[3] >= y0 and w[1] <= y1
+                        ]
+                        if _normal(row_label) in _normal("".join(band_words)):
+                            return {
+                                "page": page,
+                                "quote": row_label,
+                                "bbox": _rect_array(fitz.Rect(
+                                    min(b[0] for _, b, _ in located_boxes),
+                                    min(b[1] for _, b, _ in located_boxes),
+                                    max(b[2] for _, b, _ in located_boxes),
+                                    max(b[3] for _, b, _ in located_boxes),
+                                )),
+                                "page_width": page_info["width"],
+                                "page_height": page_info["height"],
+                                "status": "LOCATED",
+                            }
+                for table in table_cache.get(page, []):
+                    matrix = table.get("matrix") or []
+                    cell_rows = table.get("cells_by_row") or []
+                    header_limit = min(3, len(matrix), len(cell_rows))
+                    for col_idx in range(int(table.get("columns") or 0)):
+                        header_cell = next(
+                            (
+                                cell_rows[r_hdr][col_idx]
+                                for r_hdr in range(header_limit)
+                                if col_idx < len(matrix[r_hdr]) and col_idx < len(cell_rows[r_hdr])
+                                and cell_rows[r_hdr][col_idx] is not None
+                                and _normal(row_label) in _normal(matrix[r_hdr][col_idx])
+                            ),
+                            None,
+                        )
+                        if header_cell is None:
+                            continue
+                        col_rects = [
+                            fitz.Rect(cell_rows[r_idx][col_idx])
+                            for r_idx in range(min(len(matrix), len(cell_rows)))
+                            if col_idx < len(cell_rows[r_idx]) and cell_rows[r_idx][col_idx] is not None
+                        ]
+                        if all(any(crect.intersects(fitz.Rect(b)) for crect in col_rects) for _, b, _ in located_boxes):
+                            return {
+                                "page": page,
+                                "quote": row_label,
+                                "bbox": _rect_array(fitz.Rect(header_cell)),
+                                "page_width": page_info["width"],
+                                "page_height": page_info["height"],
+                                "status": "LOCATED",
+                            }
         return None
     locations = {(page, table_index, row_index) for page, table_index, row_index, _ in references}
     if len(locations) != 1:
@@ -1788,9 +1966,11 @@ def _verify_module(
     validated_rows = []
     prose_facts = all(operation == "semantic" for operation in rule.get("field_operations", {}).values()) and bool(rule.get("field_operations"))
     disclosure_warnings: list[str] = []
+    auxiliary_warnings: list[str] = []
     verified_disclosures = _verify_disclosures(
         raw_module.get("disclosures"), section_markdown, pages, source_pages,
-        diagnostics=disclosure_warnings, document=document,
+        diagnostics=disclosure_warnings, document=document, table_cache=table_cache,
+        auxiliary_diagnostics=auxiliary_warnings if rows else None,
     )
     completeness_warnings.extend(disclosure_warnings)
     unresolved = bool(completeness_warnings) or (not rows and not verified_disclosures)
@@ -1855,7 +2035,9 @@ def _verify_module(
                 raw_field = field_value if isinstance(field_value, dict) else {}
                 validated["evidence"] = _verify_prose_fact(
                     document, pages, section_markdown, source_pages, raw_field.get("page"),
-                    raw_field.get("quote"), validated["raw_text"], anchor=row_quote if raw_field.get("page") == row_page else "",
+                    raw_field.get("quote"), validated["raw_text"],
+                    anchor=row_quote if raw_field.get("page") == row_page else "",
+                    table_cache=table_cache,
                 )
             is_quote_dash = (
                 validated["value_kind"] == "DASH" and validated["evidence"]["status"] == "QUOTE_ONLY"
@@ -1868,6 +2050,7 @@ def _verify_module(
         if prose_facts:
             row_evidence = _verify_prose_fact(
                 document, pages, section_markdown, source_pages, row_page, row_quote, row_quote,
+                table_cache=table_cache,
             )
         else:
             row_evidence = _evidence(
@@ -1877,7 +2060,15 @@ def _verify_module(
                 rule_id=rule["rule_id"], row_label=row_label,
             )
         if row_evidence["status"] != "LOCATED":
-            row_evidence = _row_evidence_from_field_cells(fields, row_label, pages, table_cache) or row_evidence
+            row_evidence = (
+                _row_evidence_from_field_cells(fields, row_label, pages, table_cache)
+                or (
+                    _row_evidence_from_field_cells(fields, str(identity.get("label") or ""), pages, table_cache)
+                    if identity.get("label") and str(identity.get("label")) != row_label
+                    else None
+                )
+                or row_evidence
+            )
         if row_evidence["status"] != "LOCATED" and not prose_facts and row_label and row_evidence["status"] == "QUOTE_ONLY":
             label_evidence = _evidence(
                 document, pages,
@@ -1908,7 +2099,12 @@ def _verify_module(
             identity_dates = set(quoted_dates(value))
             normalized_value = _normal(value)
             normalized_quote = _normal(row_quote)
-            if normalized_value in normalized_quote or (identity_dates and identity_dates <= quote_dates):
+            year_match = re.fullmatch(r"(20\d{2})年?", normalized_value)
+            if (
+                normalized_value in normalized_quote
+                or (identity_dates and identity_dates <= quote_dates)
+                or (year_match and any(d.startswith(f"{year_match.group(1)}-") for d in quote_dates))
+            ):
                 continue
             # Row identity can be supplied by a table caption or section label
             # immediately surrounding the physical row (for example a share
@@ -1970,6 +2166,7 @@ def _verify_module(
         "disclosures": verified_disclosures,
         "applicability": {"status": "APPLICABLE"},
         "completeness_warnings": completeness_warnings,
+        **({"auxiliary_warnings": auxiliary_warnings} if auxiliary_warnings else {}),
         "source_coverage": raw_module.get("source_coverage"),
         "schema_normalization": {
             "identity_fields_unwrapped": normalized_identity_fields,
@@ -2029,6 +2226,14 @@ def _quote_rects_in_section(pdf_page, quote: str, markdown: str, page_text: str)
     return []
 
 
+def _table_contains_quote(
+    table_cache: dict[int, list[dict[str, Any]]] | None,
+    page: int,
+    quote: str,
+) -> bool:
+    return bool(_matching_table_rows(table_cache, page, quote))
+
+
 def _verify_disclosures(
     raw: Any,
     section_markdown: str,
@@ -2037,6 +2242,9 @@ def _verify_disclosures(
     *,
     diagnostics: list[str] | None = None,
     document: Any = None,
+    table_cache: dict[int, list[dict[str, Any]]] | None = None,
+    auxiliary_diagnostics: list[str] | None = None,
+    anchor: str = "",
 ) -> list[dict[str, Any]]:
     """Keep a model claim only when its exact quote exists in both chapter and cited page."""
     if not isinstance(raw, list):
@@ -2045,10 +2253,18 @@ def _verify_disclosures(
     verified = []
     chapter_text = _chapter_plain_text(section_markdown)
     for index, item in enumerate(raw):
+        status = item.get("status") if isinstance(item, dict) else None
+
         def reject(reason: str) -> None:
-            if diagnostics is not None:
-                diagnostics.append(f"披露证据第 {index + 1} 条未通过：{reason}")
-        if not isinstance(item, dict) or item.get("status") not in {"NO_DATA", "NOT_DISCLOSED", "UNCERTAIN"}:
+            target = (
+                auxiliary_diagnostics
+                if auxiliary_diagnostics is not None and status in {"NOT_DISCLOSED", "UNCERTAIN"}
+                else diagnostics
+            )
+            if target is not None:
+                target.append(f"披露证据第 {index + 1} 条未通过：{reason}")
+
+        if not isinstance(item, dict) or status not in {"NO_DATA", "NOT_DISCLOSED", "UNCERTAIN"}:
             reject("披露状态格式无效")
             continue
         quote = str(item.get("quote") or "").strip()
@@ -2063,7 +2279,12 @@ def _verify_disclosures(
         if not _contains(chapter_text, quote):
             reject("引文未在归集章节中找到")
             continue
-        if not _contains(page_text[page], quote):
+        page_matched = (
+            _contains(page_text[page], quote)
+            or _contains(_strip_page_number_lines(page_text[page]), quote)
+            or _table_contains_quote(table_cache, page, quote)
+        )
+        if not page_matched:
             reject("引文未在所引 PDF 页中找到")
             continue
         scope = item.get("scope") if isinstance(item.get("scope"), dict) else {}
@@ -2081,7 +2302,14 @@ def _verify_disclosures(
                 for rect in rects[1:]:
                     box |= rect
                 evidence.update(bbox=_rect_array(box), status="LOCATED")
-            evidence.update(page_width=pdf_page.rect.width, page_height=pdf_page.rect.height)
+            else:
+                table_ev = _prose_table_row_evidence(
+                    document, pages, source_pages, page, quote, table_cache, anchor=anchor,
+                )
+                if table_ev is not None:
+                    evidence = table_ev
+            evidence.setdefault("page_width", pdf_page.rect.width)
+            evidence.setdefault("page_height", pdf_page.rect.height)
         verified.append({
             "status": item["status"],
             "period_end": period_end or None,
@@ -2118,17 +2346,117 @@ def _pdf_text_boxes(pdf_page, needle):
                         max(x[2] for x in rects), max(x[3] for x in rects))
 
 
-def _verify_prose_fact(document, pages, section, source_pages, page, quote, literal, *, anchor=""):
-    if literal and _contains(str(quote or ""), literal):
+def _strip_page_number_lines(text: str) -> str:
+    """Strip standalone footer/header page-number lines for cross-page prose matching."""
+    return "\n".join(
+        line for line in str(text or "").splitlines()
+        if not re.fullmatch(r"\s*(?:第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?|\d{1,4})\s*", line)
+    )
+
+
+def _prose_table_row_evidence(
+    document: Any,
+    pages: list[dict[str, Any]],
+    source_pages: set[int],
+    page: Any,
+    quote: str,
+    table_cache: dict[int, list[dict[str, Any]]] | None,
+    *,
+    anchor: str = "",
+) -> dict[str, Any] | None:
+    if not table_cache:
+        return None
+    try:
+        page_num = int(page)
+    except (TypeError, ValueError):
+        return None
+    if page_num not in source_pages or not 1 <= page_num <= len(pages):
+        return None
+    page_info = pages[page_num - 1]
+    matches = [item for item in _matching_table_rows(table_cache, page_num, quote, anchor=anchor) if item[1]]
+    if len(matches) != 1:
+        return None
+    rects = [fitz.Rect(cell) for cell in matches[0][1] if cell is not None]
+    if not rects:
+        return None
+    merged = fitz.Rect(
+        min(rect.x0 for rect in rects),
+        min(rect.y0 for rect in rects),
+        max(rect.x1 for rect in rects),
+        max(rect.y1 for rect in rects),
+    )
+    return {
+        "page": page_num,
+        "quote": quote,
+        "bbox": _rect_array(merged),
+        "page_width": page_info.get("width") or (document[page_num - 1].rect.width if document else None),
+        "page_height": page_info.get("height") or (document[page_num - 1].rect.height if document else None),
+        "status": "LOCATED",
+    }
+
+
+def _cross_page_prose_evidence(
+    document: Any,
+    pages: list[dict[str, Any]],
+    source_pages: set[int],
+    page: Any,
+    quote: str,
+) -> dict[str, Any] | None:
+    if document is None:
+        return None
+    page_map = {int(p["page"]): p for p in pages}
+    needle = _normal(quote)
+    if len(needle) < 12:
+        return None
+    try:
+        preferred = int(page) if page is not None else None
+    except (TypeError, ValueError):
+        preferred = None
+    candidates = [preferred] if preferred in source_pages else sorted(source_pages)
+    for page_num in candidates:
+        next_num = page_num + 1
+        if next_num not in source_pages or page_num not in page_map or next_num not in page_map:
+            continue
+        left_norm = _normal(_strip_page_number_lines(page_map[page_num].get("text", "")))
+        right_norm = _normal(_strip_page_number_lines(page_map[next_num].get("text", "")))
+        split_at = None
+        for idx in range(6, len(needle) - 5):
+            suffix = needle[idx:]
+            if left_norm.endswith(needle[:idx]) and (right_norm.startswith(suffix) or suffix in right_norm[:160]):
+                split_at = idx
+                break
+        if split_at is None:
+            continue
+        prefix_boxes = list(_pdf_text_boxes(document[page_num - 1], needle[:split_at]))
+        if len(prefix_boxes) != 1:
+            continue
+        page_info = page_map[page_num]
+        return {
+            "page": page_num,
+            "quote": quote,
+            "bbox": _rect_array(prefix_boxes[0]),
+            "page_width": page_info.get("width") or document[page_num - 1].rect.width,
+            "page_height": page_info.get("height") or document[page_num - 1].rect.height,
+            "status": "LOCATED",
+        }
+    return None
+
+
+def _verify_prose_fact(
+    document, pages, section, source_pages, page, quote, literal, *,
+    anchor="", table_cache=None,
+):
+    quote_str = str(quote or "").strip()
+    if literal and quote_str and _contains(quote_str, literal):
         result = _verify_disclosures(
-            [{"status": "UNCERTAIN", "page": page, "quote": quote}],
-            section, pages, source_pages, document=document,
+            [{"status": "UNCERTAIN", "page": page, "quote": quote_str}],
+            section, pages, source_pages, document=document, table_cache=table_cache, anchor=anchor,
         )
         if result:
             evidence = result[0]["evidence"]
             if evidence["status"] != "LOCATED":
                 pdf_page = document[evidence["page"] - 1]
-                needle = _normal(quote)
+                needle = _normal(quote_str)
                 boxes = list(_pdf_text_boxes(pdf_page, needle))
                 if len(boxes) > 1 and needle in _normal(anchor) and _contains(_chapter_plain_text(section), anchor):
                     anchors = list(_pdf_text_boxes(pdf_page, _normal(anchor)))
@@ -2137,10 +2465,118 @@ def _verify_prose_fact(document, pages, section, source_pages, page, quote, lite
                 # Identical complete statements can be repeated in sibling sections.
                 # A representative location is safe when all copies are in scope.
                 chapter_count = _normal(_chapter_plain_text(_without_image_ocr(section))).count(needle)
-                if len(boxes) == 1 or (boxes and len(boxes) == chapter_count and str(quote).endswith("。")):
+                if len(boxes) == 1 or (boxes and len(boxes) == chapter_count and quote_str.endswith("。")):
                     evidence.update(status="LOCATED", bbox=_rect_array(boxes[0]))
             return evidence
+        if _contains(_chapter_plain_text(section), quote_str):
+            table_ev = _prose_table_row_evidence(
+                document, pages, source_pages, page, quote_str, table_cache, anchor=anchor,
+            )
+            if table_ev is not None:
+                return table_ev
+            cross_ev = _cross_page_prose_evidence(document, pages, source_pages, page, quote_str)
+            if cross_ev is not None:
+                return cross_ev
     return {"page": None, "bbox": None, "quote": str(quote or ""), "status": "UNVERIFIED"}
+
+
+_EMPTY_NEGATION_RE = re.compile(
+    r"^(?:(?:根据本基金合同(?:的)?规定|注|说明)?\s*[：:，,]?\s*)?"
+    r"(?:(?:本基金|基金|本报告期(?:末|内)?|截至本报告期末|报告期末|期末)[^。；\n]{0,36})?"
+    r"(?:未持有|不持有|无持有|未投资|不投资|未参与|不参与|未进行|不进行|未发生|没有|不存在|不适用|无)"
+    r"[^。；\n]*[。.]?$"
+)
+
+
+def _deterministic_empty_module(
+    context: dict[str, Any],
+    pages: list[dict[str, Any]],
+    active_rule: dict[str, Any],
+    rule_scope: str,
+    records: dict[str, dict[str, Any]],
+    gaps: list[str],
+    period_info: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Resolve unambiguous tableless negative-disclosure sections locally without an LLM call."""
+    if rule_scope != "investment" or records or gaps:
+        return None
+    section_markdown = str(context.get("section_markdown") or "").strip()
+    physical_pages = context.get("physical_pages") or []
+    if not section_markdown or not physical_pages or markdown_rows(section_markdown):
+        return None
+    period_end = (period_info or {}).get("value")
+    if not period_end:
+        return None
+    page_text = {int(page["page"]): str(page.get("text", "")) for page in pages}
+    chapter_text = _chapter_plain_text(section_markdown)
+    source_pages = {int(item["physical_page"]) for item in physical_pages if item.get("physical_page") is not None}
+    current_page = next(iter(source_pages)) if len(source_pages) == 1 else None
+    last_heading = ""
+    just_saw_heading = False
+    neg_quotes: list[tuple[int, str]] = []
+    title_norm = _normal(active_rule.get("title") or "")
+
+    for raw_line in section_markdown.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        page_marker = re.match(r"^<!--\s*(?:source-pages|page):\s*(\d+)\s*-->$", line)
+        if page_marker:
+            current_page = int(page_marker.group(1))
+            continue
+        if line.startswith("<!--") or line.startswith("!["):
+            continue
+        if re.match(r"^第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?$", line):
+            continue
+        heading_match = re.match(r"^#{1,6}\s+(.+)$", line)
+        subheading_title = None if heading_match else _parenthesized_subheading(line)
+        if heading_match or (subheading_title and not _EMPTY_NEGATION_RE.fullmatch(subheading_title)):
+            last_heading = (heading_match.group(1) if heading_match else subheading_title).strip()
+            just_saw_heading = True
+            continue
+        if (just_saw_heading and len(line) <= 4 and not re.search(r"[。；，,.：:0-9A-Za-z]", line)
+                and not _EMPTY_NEGATION_RE.fullmatch(line)
+                and (
+                    (title_norm and title_norm in _normal(last_heading + line))
+                    or (current_page in page_text and _contains(page_text[current_page], last_heading + line))
+                )):
+            just_saw_heading = False
+            continue
+        just_saw_heading = False
+        if len(line) > 120 or re.search(r"(?:但|然而|其中|除外|如下|见下表|附注)", line):
+            return None
+        cleaned_digits = re.sub(r"第[一二三四五六七八九十\d]+[季度年]|前[一二三四五六七八九十\d]+名", "", line)
+        if re.search(r"\d", cleaned_digits):
+            return None
+        if not _EMPTY_NEGATION_RE.fullmatch(line):
+            return None
+        if current_page is None or current_page not in source_pages or current_page not in page_text:
+            return None
+        if not _contains(chapter_text, line) or not _contains(page_text[current_page], line):
+            return None
+        neg_quotes.append((current_page, line))
+
+    if not neg_quotes or sum(len(quote) for _, quote in neg_quotes) > 240:
+        return None
+
+    scope_fields = list((active_rule.get("row_matching") or {}).get("scope_fields", []))
+    scope_dict = {**{field: "all" for field in scope_fields}, "disclosure_scope": "all", "limit": None}
+    return {
+        "rule_id": active_rule["rule_id"],
+        "found": True,
+        "scope": scope_dict,
+        "disclosures": [
+            {
+                "status": "NO_DATA",
+                "period_end": str(period_end),
+                "scope": dict(scope_dict),
+                "page": page_num,
+                "quote": quote,
+            }
+            for page_num, quote in neg_quotes
+        ],
+        "rows": [],
+    }
 
 
 async def _extract_chapters(
@@ -2167,6 +2603,7 @@ async def _extract_chapters(
         f"[PHYSICAL PAGE {page['page']}]\n{page['text']}"
         for page in pages if page["page"] in metadata_pages
     )
+    period_info = _unique_labeled_period_end(pages) or extract_prospectus_portfolio_period(pages)
 
     async def extract(rule):
         rule_id = rule["rule_id"]
@@ -2176,6 +2613,23 @@ async def _extract_chapters(
         prose_facts = set(active_rule["field_operations"].values()) == {"semantic"}
         records = {} if prose_facts else source_catalogue(context, active_rule, tables, header_maps, document_hash, role)
         gaps = [] if prose_facts else source_gaps(context, records, active_rule)
+        fast_empty = _deterministic_empty_module(
+            context, pages, active_rule, rule_scope, records, gaps, period_info,
+        )
+        if fast_empty is not None:
+            checked = _verify_module(
+                document, pages, fast_empty, active_rule, rule_texts[rule_id],
+                {p["physical_page"] for p in context.get("physical_pages", [])},
+                context.get("section_markdown", ""), tables, header_maps,
+            )
+            if checked["status"] == "EXTRACTED":
+                _trace_event(
+                    trace_callback,
+                    "chapter_fast_path_completed",
+                    role=role,
+                    details={"rule_id": rule_id, "disclosures": len(fast_empty["disclosures"])},
+                )
+                return fast_empty, {}
         source_mode = bool(records) and not gaps
         row_matching = active_rule.get("row_matching", {})
         declared_scope_fields = row_matching.get("scope_fields", []) if isinstance(row_matching, dict) else []
@@ -2450,6 +2904,14 @@ async def _extract_chapters(
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
     document_info = next((info for _, info in outcomes if info), {})
+    if not document_info and period_info and period_info.get("value"):
+        document_info = {
+            "period_end": {
+                "value": period_info["value"],
+                "page": period_info.get("page"),
+                "quote": period_info.get("quote"),
+            }
+        }
     return {"document_info": document_info, "modules": [outcome[0] for outcome in outcomes]}
 
 
@@ -2458,6 +2920,7 @@ async def analyze_document(
     trace_callback: Callable[[dict[str, Any]], None] | None = None,
     force_refresh: bool = False,
     rule_snapshot: dict[str, Any] | None = None,
+    convert_fn: Callable[[bytes], Any] | None = None,
 ) -> dict[str, Any]:
     """Verify continuous PDF Markdown before chapter/model extraction."""
     if role not in {"prospectus", "periodic_report"}:
@@ -2497,14 +2960,26 @@ async def analyze_document(
             )
         conversion_started = time.monotonic()
         _trace_event(trace_callback, "pdf_markdown_started", role=role, details={"filename": Path(filename).name})
-        converted = await run_pdf(verified_conversion, content)
+        converted = await (convert_fn(content) if convert_fn is not None else run_pdf(verified_conversion, content))
         _trace_artifact(trace_callback, f"{role}/pdf_markdown/document.md", converted["markdown"], role=role)
         _trace_artifact(trace_callback, f"{role}/pdf_markdown/reader.md", converted["reader_markdown"], role=role)
         _trace_artifact(trace_callback, f"{role}/pdf_markdown/verification.json", {
             "verification": converted["verification"], "warnings": converted["warnings"],
             "archive_path": converted["archive_path"], "cache_hit": converted["cache_hit"], "version": converted["version"]}, role=role)
         require_ready(converted)
-        converted = await enrich_package_images(converted, role=role)
+        pre_sections = _anydoc_sections(
+            converted["reader_markdown"], rule_texts, execution_plans, scope=rule_scope, role=role,
+        )
+        if rule_scope == "historical_performance":
+            allowed_assets: set[str] | None = set()
+        else:
+            allowed_assets = {
+                asset
+                for section in pre_sections.values()
+                if not markdown_rows(section)
+                for asset in re.findall(r"!\[[^\]]*\]\((assets/[^)]+)\)", section)
+            }
+        converted = await enrich_package_images(converted, role=role, allowed_assets=allowed_assets)
         _trace_artifact(trace_callback, f"{role}/pdf_markdown/enriched_reader.md", converted["reader_markdown"], role=role)
         _trace_artifact(trace_callback, f"{role}/pdf_markdown/image_ocr.json", converted.get("image_extractions", []), role=role)
         markdown = converted["reader_markdown"]
@@ -2514,8 +2989,10 @@ async def analyze_document(
             "duration_ms": round((time.monotonic() - conversion_started) * 1000),
         })
         chapter_started = time.monotonic()
-        markdown_sections = _anydoc_sections(
-            markdown, rule_texts, execution_plans, scope=rule_scope, role=role,
+        markdown_sections = (
+            _anydoc_sections(markdown, rule_texts, execution_plans, scope=rule_scope, role=role)
+            if converted.get("image_extractions")
+            else pre_sections
         )
         chapter_contexts = _chapter_contexts(markdown_sections, pages, rule_texts, execution_plans, scope=rule_scope)
         _trace_artifact(trace_callback, f"{role}/chapter_contexts.json", chapter_contexts, role=role)

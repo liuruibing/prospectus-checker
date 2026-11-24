@@ -16,7 +16,10 @@ def parse_heading(text: str) -> Heading | None:
     text = text.strip()
     if re.match(r'</?(?:table|tr|td|th|details|span)\b', text, re.I):
         return None
-    value = unicodedata.normalize('NFKC', re.sub(r'</?u>|[*_`]', '', text, flags=re.I))
+    value = unicodedata.normalize(
+        'NFKC',
+        re.sub(r'</?(?:u|span)(?:\s+[^>]*)?>|[*_`]', '', text, flags=re.I),
+    ).strip()
     marker = re.match(r'^(#{1,6})\s+', value)
     value = value[marker.end():].strip() if marker else value
     if re.search(r'(?:\.{3,}|…{2,})\s*\d+\s*$', value):

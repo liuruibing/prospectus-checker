@@ -422,6 +422,9 @@ def source_gaps(context: dict, records: dict[str, dict], rule: dict) -> list[str
                 or re.match(r"^#{1,6}\s", stripped) or stripped.startswith("<!--")
                 or re.match(r"^(?:注(?:释)?|说明)\s*[：:]", stripped)):
             continue
+        paren_heading = re.match(r"^[（(]\s*\d{1,3}\s*[)）]\s*(.+)$", stripped)
+        if paren_heading and not re.search(r"\d", paren_heading.group(1)) and not stripped.endswith(("。", "；", ";")):
+            continue
         raw_values = re.findall(decimal, stripped)
         values = [normalize_numeric(value) for value in raw_values]
         values = [value for value in values if value["kind"] in {"NUMBER", "DASH"}]
@@ -437,24 +440,39 @@ def source_gaps(context: dict, records: dict[str, dict], rule: dict) -> list[str
     return missing
 
 
+def _declared_table_identity_fields(rule: dict) -> list[str]:
+    """Return rule-declared scalar row identity fields eligible for table mapping."""
+    row_matching = rule.get("row_matching") or {}
+    return [
+        field for field in (
+            *row_matching.get("identity_fields", []),
+            *row_matching.get("fallback_identity_fields", []),
+        )
+        if field not in {"row_key", "row_id", "row_label", "parent_key"}
+    ]
+
+
+def _mapped_cell_value(record: dict, field: str) -> str:
+    mapping = record.get("mapping") or {}
+    cells = record.get("cells") or []
+    index = mapping.get(field)
+    if isinstance(index, int) and 0 <= index < len(cells):
+        return str(cells[index] or "").strip()
+    return ""
+
+
 def can_use_table_fast_path(records: dict[str, dict], rule: dict) -> bool:
-    """Use single-call table classification for large flat security holding tables."""
+    """Use single-call table classification for large flat tables with mapped identities."""
     if len(records) <= 40:
         return False
     row_matching = rule.get("row_matching") or {}
     if row_matching.get("hierarchy_fields"):
         return False
-    identity_fields = set(row_matching.get("identity_fields", []))
-    if not ({"security_code", "security_name"} & identity_fields):
+    identity_fields = _declared_table_identity_fields(rule)
+    if not identity_fields:
         return False
     for record in records.values():
-        mapping = record.get("mapping") or {}
-        cells = record.get("cells") or []
-        code_idx = mapping.get("security_code")
-        name_idx = mapping.get("security_name")
-        code_val = cells[code_idx].strip() if isinstance(code_idx, int) and 0 <= code_idx < len(cells) else ""
-        name_val = cells[name_idx].strip() if isinstance(name_idx, int) and 0 <= name_idx < len(cells) else ""
-        if not (code_val or name_val):
+        if not any(_mapped_cell_value(record, field) for field in identity_fields):
             return False
     return True
 
@@ -511,22 +529,32 @@ def expand_table_classifications(
     if len(by_id) != len(groups) or any(g["table_id"] not in by_id for g in groups):
         raise ValueError("AI_TABLE_CLASSIFICATION: table_classifications did not cover all logical tables")
     top_scope = classified.get("scope") if isinstance(classified.get("scope"), dict) else {}
-    scope_fields = list((rule.get("row_matching") or {}).get("scope_fields", []))
+    row_matching = rule.get("row_matching") or {}
+    scope_fields = list(row_matching.get("scope_fields", []))
+    identity_fields = _declared_table_identity_fields(rule)
+    key_priority = list(dict.fromkeys([
+        *[f for f in identity_fields if f.endswith(("_code", "_id"))],
+        *identity_fields,
+    ]))
+    label_priority = list(dict.fromkeys([
+        *[f for f in identity_fields if f.endswith("_name")],
+        *identity_fields,
+    ]))
     rows = []
     for group in groups:
         tbl_meta = by_id[group["table_id"]]
         for source_id in group["source_ids"]:
             record = records[source_id]
-            mapping = record.get("mapping") or {}
-            cells = record.get("cells") or []
-            code_idx = mapping.get("security_code")
-            name_idx = mapping.get("security_name")
-            code_val = cells[code_idx].strip() if isinstance(code_idx, int) and 0 <= code_idx < len(cells) else ""
-            name_val = cells[name_idx].strip() if isinstance(name_idx, int) and 0 <= name_idx < len(cells) else ""
+            key_val = next((v for f in key_priority if (v := _mapped_cell_value(record, f))), "")
+            label_val = next((v for f in label_priority if (v := _mapped_cell_value(record, f))), "")
+            if not label_val:
+                label_val = key_val
+            if not key_val:
+                key_val = label_val
             row = {
                 "source_id": source_id,
-                "row_key": code_val or name_val,
-                "row_label": name_val or code_val,
+                "row_key": key_val,
+                "row_label": label_val,
                 "parent_key": None,
             }
             for sf in scope_fields:

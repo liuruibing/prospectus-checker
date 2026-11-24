@@ -23,6 +23,7 @@ from app.summary_rules import RULE_DIR, load_markdown_rules, module_groups
 from app.rule_compiler import capture_rule_set, load_compiled_execution_plan
 from app.rule_plan import eligible_fallbacks
 from app.comparison import compare_declared_field, evaluate_declared_context
+from app.domain import quoted_dates
 
 
 RULE_CONFIG, RULES = load_markdown_rules(require_execution_plans=True)
@@ -1176,12 +1177,33 @@ _ASSET_SUBITEM_PARENTS = {
 }
 
 
+def _normalize_year_identity_key(raw_key: str) -> str | None:
+    text = unicodedata.normalize("NFKC", str(raw_key or "")).strip()
+    if not text:
+        return None
+    share_match = re.search(r"(?<![A-Za-z])([A-Za-z])\s*(?:类(?:份额)?|份额)(?![A-Za-z])", text)
+    share_suffix = share_match.group(1).lower() if share_match else ""
+    body = re.sub(r"(?<![A-Za-z])[A-Za-z]\s*(?:类(?:份额)?|份额)(?![A-Za-z])", " ", text)
+    body = re.sub(r"[（(][^()（）]*[）)]", " ", body).strip()
+    year_match = re.fullmatch(r"(20\d{2})\s*(?:年度?|年)?", body)
+    if year_match:
+        return f"{year_match.group(1)}{share_suffix}"
+    dates = quoted_dates(text)
+    if len(dates) == 2 and dates[0][:4] == dates[1][:4]:
+        return f"{dates[0][:4]}{share_suffix}"
+    return None
+
+
 def _normalize_structured_row_key(raw_key: str, row_matching: dict[str, Any]) -> str:
     text = str(raw_key or "").strip()
     for prefix in sorted((row_matching.get("identity_prefixes_to_ignore") or []), key=len, reverse=True):
         if prefix and text.startswith(prefix):
             text = text[len(prefix):].strip()
             break
+    if "year" in (row_matching.get("identity_fields") or []):
+        year_key = _normalize_year_identity_key(text)
+        if year_key:
+            return year_key
     norm = _search_norm(text)
     for group in (row_matching.get("identity_equivalence_groups") or []):
         canonical = _search_norm(str(group.get("canonical_identity") or ""))
@@ -1363,6 +1385,7 @@ def _compare_structured_entry(
     model_status: str | None,
     *,
     reference_superset_allowed: bool = True,
+    require_complete_source_for_missing: bool = True,
     row_matching: dict[str, Any] | None = None,
 ) -> str:
     if isinstance(left_entry, dict) and isinstance(right_entry, dict):
@@ -1396,6 +1419,8 @@ def _compare_structured_entry(
             return "UNRESOLVED"
         if model_status == "MISMATCH":
             return "MISMATCH"
+        if not require_complete_source_for_missing and not extra_right:
+            return "MATCH"
         if model_status == "MATCH":
             return "MATCH"
         return "UNRESOLVED"
@@ -1424,6 +1449,7 @@ def _compare_by_execution_plan(
     fields = (rule.get("execution_plan") or {}).get("comparison", {}).get("fields", [])
     row_matching = (rule.get("execution_plan") or {}).get("row_matching") or {}
     reference_superset_allowed = bool(row_matching.get("reference_superset_allowed", True))
+    require_complete_source_for_missing = bool(row_matching.get("require_complete_source_for_missing", True))
     if not fields:
         return "UNRESOLVED"
     if isinstance(target_fields, dict) and isinstance(reference_fields, dict) and target_fields and reference_fields:
@@ -1441,6 +1467,7 @@ def _compare_by_execution_plan(
             field_status = _compare_structured_entry(
                 field_spec, left_entry, right_entry, model_status,
                 reference_superset_allowed=reference_superset_allowed,
+                require_complete_source_for_missing=require_complete_source_for_missing,
                 row_matching=row_matching,
             )
             if field_status != "MATCH":

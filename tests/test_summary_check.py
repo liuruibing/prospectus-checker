@@ -1277,3 +1277,59 @@ def test_asset_allocation_equivalence_and_subitem_filtering():
         target_fields=target_fields, reference_fields=reference_fields,
     )
     assert status == "MATCH"
+
+
+def test_summary_year_key_normalization_and_ten_year_vs_five_year_match():
+    from app.summary_check import _compare_by_execution_plan, _structured_extra_reference_keys
+
+    _, rules = load_markdown_rules(require_execution_plans=True)
+    rule = next(item for item in rules if item["item_id"] == "annual_nav_performance_chart")
+
+    target_fields = {
+        "nav_growth_rate": {
+            "2016年（自基金合同生效起至2016年12月31日）": "2.10%",
+            "2021年": "5.20%",
+            "2024年": "18.66%",
+        },
+        "benchmark_return_rate": {
+            "2016年（自基金合同生效起至2016年12月31日）": "1.80%",
+            "2021年": "4.00%",
+            "2024年": "15.42%",
+        },
+    }
+    reference_fields = {
+        "nav_growth_rate": {"2021": "5.20%", "2024.01.01-2024.12.31": "18.66%"},
+        "benchmark_return_rate": {"2021": "4.00%", "2024.01.01-2024.12.31": "15.42%"},
+    }
+    assert _structured_extra_reference_keys(rule, target_fields, reference_fields) == []
+    # Even if LLM hesitates ("UNRESOLVED") due to earlier historical years 2016 in summary,
+    # require_complete_source_for_missing=False + common keys MATCH yields deterministic MATCH.
+    assert _compare_by_execution_plan(
+        rule,
+        "2016-2024",
+        "2021-2024",
+        "UNRESOLVED",
+        "CONFIRMED",
+        True,
+        True,
+        target_fields=target_fields,
+        reference_fields=reference_fields,
+    ) == "MATCH"
+
+    # Extra newer reference year (2025) must still trigger UNRESOLVED.
+    reference_with_2025 = {
+        "nav_growth_rate": {**reference_fields["nav_growth_rate"], "2025年": "9.10%"},
+        "benchmark_return_rate": {**reference_fields["benchmark_return_rate"], "2025年": "7.20%"},
+    }
+    assert _structured_extra_reference_keys(rule, target_fields, reference_with_2025) == ["2025年"]
+    assert _compare_by_execution_plan(
+        rule,
+        "2016-2024",
+        "2021-2025",
+        "MATCH",
+        "CONFIRMED",
+        True,
+        True,
+        target_fields=target_fields,
+        reference_fields=reference_with_2025,
+    ) == "UNRESOLVED"

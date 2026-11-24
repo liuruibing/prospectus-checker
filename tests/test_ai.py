@@ -82,3 +82,33 @@ def test_langchain_limits_parallel_requests_and_records_per_request_metrics(monk
     assert list(result) == [str(i) for i in range(6)]
     assert all(value.metrics["usage"]["output_tokens"] == 1 for value in result)
     assert result[-1].metrics["queue_ms"] > 0
+
+
+def test_langchain_retries_zero_input_non_json_corruption_once(monkeypatch):
+    monkeypatch.setenv("PROSPECTUS_MODEL_CONCURRENCY", "1")
+    monkeypatch.setenv("LLM_REQUEST_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("LLM_CORRUPTED_RETRIES", "1")
+    provider = ai.LangChainProvider()
+    calls = 0
+
+    class Model:
+        async def ainvoke(self, messages):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return type("Reply", (), {
+                    "content": "我们需要先读完整章节再思考返回JSON",
+                    "usage_metadata": {"input_tokens": 0, "output_tokens": 200},
+                    "response_metadata": {"finish_reason": "stop"},
+                })()
+            return type("Reply", (), {
+                "content": '{"ok": true}',
+                "usage_metadata": {"input_tokens": 120, "output_tokens": 10},
+                "response_metadata": {"finish_reason": "stop"},
+            })()
+
+    monkeypatch.setattr(provider, "build_model", lambda: Model())
+    result = asyncio.run(provider.generate_text("只返回一个 JSON 对象", "extract"))
+    assert calls == 2
+    assert result == '{"ok": true}'
+    assert result.metrics["usage"]["input_tokens"] == 120

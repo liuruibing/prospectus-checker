@@ -91,7 +91,7 @@ def test_complete_cross_page_allocation_reaches_existing_extraction_catalogue(tm
         tables = page_tables(package)
         maps = extraction._header_column_maps(tables, {r["rule_id"]: extraction._header_aliases(_plans[r["rule_id"]]) for r in MODULE_RULES},
             required_fields_by_rule={r["rule_id"]: set(r["fields"]) for r in MODULE_RULES},
-            column_tolerance=extraction._cross_page_column_tolerance(extraction.COMMON_RULE_FILE.read_text()))
+            column_tolerance=extraction._cross_page_column_tolerance())
         rule = extraction._rule_for_execution_plan(MODULE_RULES[0], _plans[MODULE_RULES[0]["rule_id"]])
         rows = source_catalogue(contexts[rule["rule_id"]], rule, tables, maps)
         assert len(rows) == 13

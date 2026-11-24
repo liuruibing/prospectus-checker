@@ -14,6 +14,19 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 
+def _looks_like_json_payload(text: str) -> bool:
+    stripped = str(text or "").strip()
+    if stripped.startswith("```"):
+        stripped = stripped.split("\n", 1)[1].rsplit("```", 1)[0].strip() if "\n" in stripped else ""
+    if not stripped.startswith(("{", "[")):
+        return False
+    try:
+        json.loads(stripped)
+        return True
+    except json.JSONDecodeError:
+        return False
+
+
 class ModelText(str):
     metrics: dict[str, Any]
 
@@ -67,33 +80,52 @@ class LangChainProvider:
         )
         return self._model
 
-    async def _invoke_messages(self, messages: list[Any]) -> ModelText:
-        queued = time.monotonic()
-        async with self._slots:
-            async with self._start_lock:
-                delay = self.request_interval - (time.monotonic() - self._last_start)
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                self._last_start = time.monotonic()
-            started = time.monotonic()
-            response = await asyncio.wait_for(self.build_model().ainvoke(messages), timeout=self.timeout)
-        content: Any = getattr(response, "content", "")
-        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-        if not text.strip():
-            raise RuntimeError("AI_INVALID_RESPONSE: empty message content")
-        metadata = getattr(response, "response_metadata", {}) or {}
-        return ModelText(text, {
-            "queue_ms": round((started - queued) * 1000),
-            "request_ms": round((time.monotonic() - started) * 1000),
-            "usage": getattr(response, "usage_metadata", None),
-            "finish_reason": metadata.get("finish_reason"),
-        })
+    async def _invoke_messages(self, messages: list[Any], *, expect_json: bool = False) -> ModelText:
+        max_corrupted_retries = max(0, int(os.getenv("LLM_CORRUPTED_RETRIES", "1")))
+        last_metrics: dict[str, Any] = {}
+        text = ""
+        for attempt in range(max_corrupted_retries + 1):
+            queued = time.monotonic()
+            async with self._slots:
+                async with self._start_lock:
+                    delay = self.request_interval - (time.monotonic() - self._last_start)
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    self._last_start = time.monotonic()
+                started = time.monotonic()
+                response = await asyncio.wait_for(self.build_model().ainvoke(messages), timeout=self.timeout)
+            content: Any = getattr(response, "content", "")
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            if not text.strip():
+                raise RuntimeError("AI_INVALID_RESPONSE: empty message content")
+            metadata = getattr(response, "response_metadata", {}) or {}
+            usage = getattr(response, "usage_metadata", None)
+            last_metrics = {
+                "queue_ms": round((started - queued) * 1000),
+                "request_ms": round((time.monotonic() - started) * 1000),
+                "usage": usage,
+                "finish_reason": metadata.get("finish_reason"),
+            }
+            is_zero_input_corruption = (
+                expect_json
+                and isinstance(usage, dict)
+                and usage.get("input_tokens") == 0
+                and not _looks_like_json_payload(text)
+            )
+            if not is_zero_input_corruption:
+                return ModelText(text, last_metrics)
+            if attempt < max_corrupted_retries:
+                await asyncio.sleep(0.5 * (attempt + 1))
+        return ModelText(text, last_metrics)
 
     async def generate_text(self, system_prompt: str, user_prompt: str) -> str:
-        return await self._invoke_messages([
-            ("system", system_prompt),
-            ("user", user_prompt),
-        ])
+        return await self._invoke_messages(
+            [
+                ("system", system_prompt),
+                ("user", user_prompt),
+            ],
+            expect_json="json" in str(system_prompt or "").casefold(),
+        )
 
     async def generate_multimodal_text(
         self,

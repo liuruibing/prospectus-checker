@@ -1088,3 +1088,474 @@ def test_anydoc_sections_preserves_native_prose_over_headerless_ocr_block():
     )
     assert "投资组合报告附注" in sections[rule_id]
     assert "未被监管部门立案调查" in sections[rule_id]
+
+
+def test_deterministic_empty_module_skips_llm_only_for_unambiguous_negative_prose():
+    class CountingProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate_text(self, system, prompt):
+            self.calls.append(prompt)
+            return json.dumps(
+                {
+                    "found": True,
+                    "applicability": {"status": "APPLICABLE", "page": None, "quote": None},
+                    "scope": {"disclosure_scope": "all", "limit": None},
+                    "disclosures": [
+                        {
+                            "status": "NO_DATA",
+                            "period_end": "2025-12-31",
+                            "scope": {"disclosure_scope": "all", "limit": None},
+                            "page": 8,
+                            "quote": "本基金本报告期末未持有权证，但后续拟申请补充材料。",
+                        }
+                    ],
+                    "rows": [],
+                    "document_info": {
+                        "fund_name": {"value": None, "page": None, "quote": None},
+                        "fund_code": {"value": None, "page": None, "quote": None},
+                        "disclosure_date": {"value": None, "page": None, "quote": None},
+                        "period_end": {"value": "2025-12-31", "page": 1, "quote": "报告期末：2025年12月31日"},
+                    },
+                },
+                ensure_ascii=False,
+            )
+
+    pages = [
+        {"page": 1, "width": 595.0, "height": 842.0, "text": "报告期末：2025年12月31日\n本报告期自2025年10月1日起至12月31日止。"},
+        *[
+            {"page": idx, "width": 595.0, "height": 842.0, "text": ""}
+            for idx in range(2, 8)
+        ],
+        {
+            "page": 8,
+            "width": 595.0,
+            "height": 842.0,
+            "text": (
+                "5.3 报告期末按公允价值占基金资产净值比例大小排序的前十名股票投资明细\n"
+                "本基金本报告期末未持有股票。\n"
+                "5.7 报告期末按公允价值占基金资产净值比例大小排序的前五名贵金属投资明细\n"
+                "本基金本报告期末未持有贵金属。\n"
+                "5.8 报告期末按公允价值占基金资产净值比例大小排名的前五名权证投资明细\n"
+                "本基金本报告期末未持有权证，但后续拟申请补充材料。\n"
+            ),
+        },
+    ]
+    contexts = {
+        "investment.stock_holdings": {
+            "physical_pages": [{"physical_page": 8, "blocks": [{"text": "本基金本报告期末未持有股票。"}]}],
+            "section_markdown": (
+                "## 5.3 报告期末按公允价值占基金资产净值比例大小排序的前十名股票投资明细\n"
+                "<!-- source-pages: 8 -->\n本基金本报告期末未持有股票。\n"
+            ),
+        },
+        "investment.precious_metal_holdings": {
+            "physical_pages": [{"physical_page": 8, "blocks": [{"text": "本基金本报告期末未持有贵金属。"}]}],
+            "section_markdown": (
+                "## 5.7 报告期末按公允价值占基金资产净值比例大小排序的前五名贵金属投资明\n"
+                "<!-- source-pages: 8 -->\n细\n\n本基金本报告期末未持有贵金属。\n"
+            ),
+        },
+        # Contains contrastive "但...", so deterministic fast-path MUST fall back to LLM.
+        "investment.warrant_holdings": {
+            "physical_pages": [{"physical_page": 8, "blocks": [{"text": "本基金本报告期末未持有权证，但后续拟申请补充材料。"}]}],
+            "section_markdown": (
+                "## 5.8 报告期末按公允价值占基金资产净值比例大小排名的前五名权证投资明细\n"
+                "<!-- source-pages: 8 -->\n本基金本报告期末未持有权证，但后续拟申请补充材料。\n"
+            ),
+        },
+    }
+    selected_rules = [
+        r for r in MODULE_RULES
+        if r["rule_id"] in {"investment.stock_holdings", "investment.precious_metal_holdings", "investment.warrant_holdings"}
+    ]
+    provider = CountingProvider()
+    rule_texts = {r["rule_id"]: Path(r["file"]).read_text(encoding="utf-8") for r in selected_rules}
+    selected_plans = {r["rule_id"]: _EXECUTION_PLANS[r["rule_id"]] for r in selected_rules}
+    events = []
+    with fitz.open() as document:
+        for _ in range(8):
+            document.new_page()
+        res = asyncio.run(
+            extraction._extract_chapters(
+                "q4.pdf",
+                "periodic_report",
+                provider,
+                contexts,
+                pages,
+                rule_texts,
+                {},
+                {},
+                {8},
+                events.append,
+                False,
+                "q4",
+                document,
+                selected_plans,
+                "investment",
+            )
+        )
+    by_id = {m["rule_id"]: m for m in res["modules"]}
+    assert by_id["investment.stock_holdings"]["disclosures"][0]["status"] == "NO_DATA"
+    assert by_id["investment.precious_metal_holdings"]["disclosures"][0]["status"] == "NO_DATA"
+    assert any(ev.get("event") == "chapter_fast_path_completed" and ev["details"]["rule_id"] == "investment.stock_holdings" for ev in events)
+    # Only the contrastive warrant_holdings section triggered an LLM call; stock + precious metal skipped LLM.
+    assert len(provider.calls) == 1
+    assert "investment.warrant_holdings" in provider.calls[0]
+    assert res["document_info"]["period_end"]["value"] == "2025-12-31"
+
+
+def test_header_column_maps_strips_trailing_column_indices_only_after_labels():
+    assert extraction._table_header_text("净值增长率（1）") == "净值增长率"
+    assert extraction._table_header_text("业绩比较基准收益率（3）") == "业绩比较基准收益率"
+    assert extraction._table_header_text("（1）-（3）") == "(1)-(3)"
+
+    tables = {
+        1: [{
+            "columns": 7,
+            "matrix": [[
+                "阶段",
+                "净值增长率（1）",
+                "净值增长率标准差（2）",
+                "业绩比较基准收益率（3）",
+                "业绩比较基准收益率标准差（4）",
+                "（1）-（3）",
+                "（2）-（4）",
+            ]],
+            "cells_by_row": [[]],
+            "page_width": 595.0,
+        }]
+    }
+    aliases = {
+        "performance.annual_performance": {
+            "nav_growth_rate": ["净值增长率"],
+            "benchmark_return_rate": ["业绩比较基准收益率"],
+        }
+    }
+    mapped = extraction._header_column_maps(
+        tables,
+        aliases,
+        required_fields_by_rule={"performance.annual_performance": {"nav_growth_rate", "benchmark_return_rate"}},
+        column_tolerance=0.015,
+    )
+    assert mapped["performance.annual_performance"][1][0] == {
+        "nav_growth_rate": 1,
+        "benchmark_return_rate": 3,
+    }
+
+
+def test_sections_from_markdown_prefers_specific_bond_and_parenthesized_subsections():
+    rule_texts = {r["rule_id"]: Path(r["file"]).read_text(encoding="utf-8") for r in MODULE_RULES}
+    markdown = "\n".join([
+        "# §8 投资组合报告",
+        "## 8.1 期末基金资产组合情况",
+        "| 项目 | 金额 |",
+        "| --- | --- |",
+        "| 股票 | 100 |",
+        "## 8.5 期末按债券品种分类的债券投资组合",
+        "本基金本报告期末未持有债券。",
+        "# 9、报告期末本基金投资的股指期货交易情况说明",
+        "（1）报告期末本基金投资的股指期货持仓和损益明细",
+        "| 代码 | 名称 | 持仓量 |",
+        "| --- | --- | --- |",
+        "| IH2603 | IH2603 | 35 |",
+        "（2）本基金投资股指期货的投资政策",
+        "本基金可投资股指期货和其他经中国证监会允许的衍生金融产品。",
+        "# 11、投资组合报告附注",
+        "（1）本基金投资的前十名证券的发行主体中，某银行曾受到处罚。",
+        "（4）报告期末持有的处于转股期的可转换债券明细",
+        "本基金本报告期末未持有处于转股期的可转换债券。",
+        "（5）报告期末前十名股票中存在流通受限情况的说明",
+        "| 序号 | 股票代码 | 股票名称 | 流通受限情况说明 |",
+        "| --- | --- | --- | --- |",
+        "| 1 | 688256 | 寒武纪 | 非公开发行流通受限 |",
+        "# 十二、基金的业绩",
+        "后续章节正文不应被上一附注小节吞并。",
+    ])
+    sections = extraction._anydoc_sections(
+        markdown, rule_texts, _EXECUTION_PLANS, scope="investment", role="periodic_report",
+    )
+    assert "8.5 期末按债券品种分类的债券投资组合" in sections["investment.bond_portfolio"]
+    assert "未持有债券" in sections["investment.bond_portfolio"]
+    assert "IH2603" in sections["investment.stock_index_futures"]
+    assert "本基金可投资股指期货和其他经中国证监会允许的衍生金融产品" in sections["investment.stock_index_futures"]
+    assert "未持有处于转股期的可转换债券" in sections["investment.convertible_bonds_in_conversion"]
+    assert "非公开发行流通受限" in sections["investment.restricted_stock_notes"]
+    assert "十二、基金的业绩" not in sections["investment.restricted_stock_notes"]
+
+
+def test_verify_prose_fact_resolves_wrapped_table_row_and_cross_page_footer():
+    table_cache = {
+        1: [{
+            "columns": 3,
+            "matrix": [
+                ["股票代码", "股票名称", "流通受限情况说明"],
+                ["688256", "寒武纪", "非公开发行流通受限"],
+                ["600000", "示例B", "非公开发行流通受限"],
+            ],
+            "cells_by_row": [
+                [[40, 40, 120, 60], [130, 40, 210, 60], [220, 40, 340, 60]],
+                [[40, 70, 120, 95], [130, 70, 210, 95], [220, 70, 340, 95]],
+                [[40, 100, 120, 125], [130, 100, 210, 125], [220, 100, 340, 125]],
+            ],
+        }]
+    }
+    section_md = (
+        "（5）报告期末前十名股票中存在流通受限情况的说明\n"
+        "<!-- source-pages: 1 -->\n"
+        "股票代码 股票名称 流通受限情况说明\n"
+        "688256 寒武纪 非公开发行流通受限\n"
+        "600000 示例B 非公开发行流通受限\n"
+        "<!-- source-pages: 2 -->\n"
+        "Except above issuers, no investigation or penalty occurred during the reporting period."
+    )
+    raw_pdf = fitz.open()
+    p1 = raw_pdf.new_page()
+    p1.insert_text((40, 700), "Except above issuers, no investigation or penalty")
+    p1.insert_text((280, 780), "52")
+    p2 = raw_pdf.new_page()
+    p2.insert_text((40, 60), "occurred during the reporting period.")
+    pdf_bytes = raw_pdf.tobytes()
+    raw_pdf.close()
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        pages = [
+            {
+                "page": 1,
+                "width": doc[0].rect.width,
+                "height": doc[0].rect.height,
+                "text": "非公开发行\n688256 寒武纪\n流通受限\nExcept above issuers, no investigation or penalty\n\n52\n",
+            },
+            {
+                "page": 2,
+                "width": doc[1].rect.width,
+                "height": doc[1].rect.height,
+                "text": doc[1].get_text(),
+            },
+        ]
+        table_ev = extraction._verify_prose_fact(
+            doc,
+            pages,
+            section_md,
+            {1, 2},
+            1,
+            "非公开发行流通受限",
+            "非公开发行流通受限",
+            anchor="688256 寒武纪",
+            table_cache=table_cache,
+        )
+        assert table_ev["status"] == "LOCATED"
+        assert table_ev["page"] == 1
+        assert table_ev["bbox"] == [40.0, 70.0, 340.0, 95.0]
+
+        header_prefixed_ev = extraction._verify_prose_fact(
+            doc,
+            pages,
+            section_md,
+            {1, 2},
+            1,
+            "股票代码 股票名称 流通受限情况说明 688256 寒武纪 非公开发行流通受限",
+            "非公开发行流通受限",
+            anchor="688256 寒武纪",
+            table_cache=table_cache,
+        )
+        assert header_prefixed_ev["status"] == "LOCATED"
+        assert header_prefixed_ev["page"] == 1
+        assert header_prefixed_ev["bbox"] == [40.0, 70.0, 340.0, 95.0]
+
+        cross_ev = extraction._verify_prose_fact(
+            doc,
+            pages,
+            section_md,
+            {1, 2},
+            1,
+            "Except above issuers, no investigation or penalty occurred during the reporting period.",
+            "Except above issuers, no investigation or penalty occurred during the reporting period.",
+        )
+        assert cross_ev["status"] == "LOCATED"
+        assert cross_ev["page"] == 1
+        assert cross_ev["bbox"] is not None
+
+
+def test_row_evidence_from_field_cells_locates_transposed_column_header():
+    table_cache = {
+        6: [{
+            "columns": 4,
+            "matrix": [
+                ["3.1.1 期间数据和指标", "2024 年", "2023 年", "2022 年"],
+                ["本期基金份额净值增长率", "17.38%", "-9.65%", "-20.32%"],
+            ],
+            "cells_by_row": [
+                [[40, 100, 180, 120], [190, 100, 300, 120], [310, 100, 420, 120], [430, 100, 540, 120]],
+                [[40, 200, 180, 220], [190, 200, 300, 220], [310, 200, 420, 220], [430, 200, 540, 220]],
+            ],
+        }]
+    }
+    pages = [{"page": idx, "width": 595.0, "height": 842.0, "text": "2023 年 -9.65%" if idx == 6 else "", "words": []} for idx in range(1, 7)]
+    fields = {
+        "nav_growth_rate": {
+            "raw_text": "-9.65%",
+            "value_kind": "NUMBER",
+            "evidence": {"status": "LOCATED", "page": 6, "bbox": [350.0, 204.0, 390.0, 216.0], "quote": "-9.65%"},
+        }
+    }
+    ev = extraction._row_evidence_from_field_cells(fields, "2023 年", pages, table_cache)
+    assert ev is not None
+    assert ev["status"] == "LOCATED"
+    assert ev["page"] == 6
+    assert ev["bbox"] == [310.0, 100.0, 420.0, 120.0]
+
+
+def test_verify_module_locates_table_row_and_keeps_auxiliary_not_disclosed_warning():
+    table_cache = {
+        6: [{
+            "columns": 4,
+            "matrix": [
+                ["3.1.1 期间数据和指标", "2024 年", "2023 年", "2022 年"],
+                ["本期基金份额净值增长率", "17.38%", "-9.65%", "-20.32%"],
+            ],
+            "cells_by_row": [
+                [[40, 100, 180, 120], [190, 100, 300, 120], [310, 100, 420, 120], [430, 100, 540, 120]],
+                [[40, 200, 180, 220], [190, 200, 300, 220], [310, 200, 420, 220], [430, 200, 540, 220]],
+            ],
+        }]
+    }
+    pages = [
+        {
+            "page": idx,
+            "width": 595.0,
+            "height": 842.0,
+            "text": "3.1.1 期间数据和指标\n2024 年 2023 年 2022 年\n-9.65%" if idx == 6 else "",
+            "words": [],
+        }
+        for idx in range(1, 7)
+    ]
+    section_md = (
+        "<!-- source-pages: 6 -->\n"
+        "<table><tr><td>3.1.1 期间数据和指标</td><td>2024 年</td><td>2023 年</td><td>2022 年</td></tr>"
+        "<tr><td>本期基金份额净值增长率</td><td>17.38%</td><td>-9.65%</td><td>-20.32%</td></tr></table>"
+    )
+
+    class StubPage:
+        rect = type("Rect", (), {"width": 595.0, "height": 842.0})()
+        def search_for(self, query, **kwargs):
+            return []
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    rule = {
+        "rule_id": "performance.annual_performance",
+        "title": "逐年度基金业绩",
+        "fields": ["nav_growth_rate"],
+        "row_matching": {"identity_fields": ["row_key"], "scope_fields": [], "hierarchy_fields": []},
+    }
+    raw_module = {
+        "rule_id": "performance.annual_performance",
+        "found": True,
+        "scope": {},
+        "rows": [{
+            "row_label": "本期基金份额净值增长率",
+            "row_key": "single_share|2023-01-01|2023-12-31",
+            "row_page": 6,
+            "row_quote": "本期基金份额净值增长率 17.38% -9.65% -20.32%",
+            "start_date": "2023-01-01",
+            "end_date": "2023-12-31",
+            "fields": {
+                "nav_growth_rate": {
+                    "raw_text": "-9.65%",
+                    "unit": "%",
+                    "page": 6,
+                    "quote": "本期基金份额净值增长率 17.38% -9.65% -20.32%",
+                }
+            },
+        }],
+        "disclosures": [
+            {"status": "NOT_DISCLOSED", "period_end": "2024-12-31", "scope": {}, "page": 6, "quote": "本期基金份额净值增长率 17.38% -9.65% -20.32%"},
+            {"status": "NOT_DISCLOSED", "period_end": "2024-12-31", "scope": {}, "page": 8, "quote": "未归集小节标题"},
+            {"status": "UNCERTAIN", "period_end": "2023-12-31", "scope": {}, "page": 8, "quote": "未归集图表小节标题"},
+        ],
+    }
+    verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {6}, section_md, table_cache, {})
+    assert verified["status"] == "EXTRACTED"
+    assert verified["completeness_warnings"] == []
+    assert len(verified["auxiliary_warnings"]) == 2
+    assert verified["rows"][0]["fields"]["nav_growth_rate"]["evidence"]["status"] == "LOCATED"
+    assert verified["rows"][0]["fields"]["nav_growth_rate"]["evidence"]["bbox"] == [310.0, 200.0, 420.0, 220.0]
+    assert verified["disclosures"][0]["evidence"]["status"] == "LOCATED"
+
+
+def test_sections_from_markdown_keeps_span_parent_over_longer_child_alias():
+    markdown = (
+        '<!-- source-pages: 62 -->\n'
+        '# <span data-source="p62-s2354" data-page="62">9、报告期末本基金投资的股指期货交易情况说明</span>\n\n'
+        '## <span data-source="p62-s2355" data-page="62">9.1 报告期末本基金投资的股指期货持仓和损益明细</span>\n\n'
+        '|代码|名称|\n|---|---|\n|IF2509|沪深300|\n\n'
+        '## <span data-source="p62-s2359" data-page="62">9.2 本基金投资股指期货的投资政策</span>\n\n'
+        '<span data-source="p62-s2360" data-page="62">本报告期内，基金投资股指期货的目的是为了提升基金的流动性水平。</span>\n\n'
+        '# <span data-source="p62-s2362" data-page="62">10、报告期末本基金投资的国债期货交易情况说明</span>\n'
+    )
+    rule_texts, execution_plans, _ = load_investment_rule_definitions()
+    sections = extraction._anydoc_sections(markdown, rule_texts, execution_plans, scope="investment", role="prospectus")
+    sif = sections["investment.stock_index_futures"]
+    assert "9.1 报告期末本基金投资的股指期货持仓和损益明细" in sif
+    assert "9.2 本基金投资股指期货的投资政策" in sif
+    assert "本报告期内，基金投资股指期货的目的是为了提升基金的流动性水平。" in sif
+    assert "10、报告期末本基金投资的国债期货交易情况说明" not in sif
+
+
+def test_sections_from_markdown_does_not_let_shared_container_suppress_child_note():
+    markdown = (
+        '<!-- source-pages: 47 -->\n'
+        '## <span data-source="p47-s1375" data-page="47">10.10 基金投资组合报告</span>\n\n'
+        '<span data-source="p47-s1376" data-page="47">序言文字。</span>\n\n'
+        '### <span data-source="p47-s1385" data-page="47">10.10.1 报告期末基金资产组合情况</span>\n\n'
+        '|资产|金额|\n|---|---|\n|股票|100|\n\n'
+        '<!-- source-pages: 53 -->\n'
+        '### <span data-source="p53-s1879" data-page="53">10.10.11 投资组合报告附注</span>\n\n'
+        '<span data-source="p53-s1883" data-page="53">附注说明。</span>\n'
+    )
+    rule_texts, execution_plans, _ = load_investment_rule_definitions()
+    sections = extraction._anydoc_sections(markdown, rule_texts, execution_plans, scope="investment", role="prospectus")
+    notes = sections["investment.portfolio_notes"]
+    assert "10.10.11 投资组合报告附注" in notes
+    assert "附注说明。" in notes
+
+
+def test_verify_module_accepts_year_label_when_row_quote_contains_exact_year_range():
+    rule = {
+        "rule_id": "performance.annual_performance",
+        "title": "逐年度基金业绩",
+        "fields": ["nav_growth_rate"],
+        "row_matching": {"identity_fields": ["label"], "scope_fields": ["start_date", "end_date"], "hierarchy_fields": []},
+    }
+    pages = [{"page": 1, "width": 595.0, "height": 842.0, "text": "2015.01.01-2015.12.31 7.10%", "words": []}]
+    section_md = "<!-- source-pages: 1 -->\n2015.01.01-2015.12.31 7.10%\n"
+    raw_module = {
+        "rule_id": "performance.annual_performance",
+        "found": True,
+        "scope": {},
+        "rows": [{
+            "row_label": "2015.01.01-2015.12.31",
+            "label": "2015年",
+            "row_key": "annual_performance|2015",
+            "row_page": 1,
+            "row_quote": "2015.01.01-2015.12.31 7.10%",
+            "start_date": "2015-01-01",
+            "end_date": "2015-12-31",
+            "fields": {"nav_growth_rate": {"raw_text": "7.10%", "unit": "%", "page": 1, "quote": "2015.01.01-2015.12.31 7.10%"}},
+        }],
+    }
+    class StubPage:
+        rect = type("Rect", (), {"width": 595.0, "height": 842.0})()
+        def search_for(self, q, **kw):
+            return [fitz.Rect(10, 10, 80, 20)]
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {1}, section_md, {}, {})
+    assert verified["status"] == "EXTRACTED"
+    assert verified["rows"][0]["schema_warnings"] == []

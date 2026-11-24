@@ -32,8 +32,22 @@ def _row_value(row: dict[str, Any], key: str) -> str:
 
 def _share_class(row: dict[str, Any]) -> str:
     value = _row_value(row, "share_class")
+    if value in {"", "all", "none", "null", "unknown", "不区分", "全部", "单一份额", "本基金", "基金份额"}:
+        return ""
     match = re.search(r"(?<![a-z])([a-z])(?:类(?:份额)?|份额)?$", value)
-    return match[1] if match else value
+    if match:
+        return match[1]
+    if re.search(r"(?:etf|lof|fof|qdii|reits?|基金)$", value):
+        return ""
+    return value
+
+
+def _is_since_inception_label(label: str) -> bool:
+    normalized = normalize_text(label)
+    return bool(normalized) and any(
+        token in normalized
+        for token in ("合同生效", "成立以来", "设立以来", "生效起至今", "生效以来")
+    )
 
 
 def _row_year(row: dict[str, Any]) -> str:
@@ -61,6 +75,9 @@ def _identity(
         if key == "share_class":
             share = _share_class(row)
             return share or ("__single__" if single_share else "")
+        if key in {"label", "row_label"} and plan.get("rule_identity") == "performance.since_inception":
+            raw_label = _row_value(row, key)
+            return "自基金合同生效起至今" if _is_since_inception_label(raw_label) else raw_label
         if key in {"label", "row_label"} and has_period_bounds:
             return _row_year(row) or _row_value(row, key)
         return _row_value(row, key)
@@ -275,10 +292,17 @@ def compare_historical_documents(
         if year_window is not None and years is None:
             invalid_target_rows.append({"review_message": "招募说明书业绩截止日无法核验，不能确定年度范围。"})
         target_single_share = bool(target_rows) and not any(_share_class(row) for row in target_rows)
+        is_since_inception = rule_id == "performance.since_inception"
         known_share_starts: dict[str, str] = {}
         for row in target_rows:
+            if is_since_inception and not _is_since_inception_label(row.get("label") or ""):
+                continue
             evidence = row.get("row_evidence") or {}
             dates = quoted_dates(row.get("label"))
+            if len(dates) != 2:
+                quote_dates = quoted_dates(evidence.get("quote"))
+                if len(quote_dates) == 2:
+                    dates = quote_dates
             row_year = _row_year(row)
             verified = evidence.get("status") == "LOCATED" and not row.get("schema_warnings")
             share_key = _share_class(row) or ("__single__" if target_single_share else "")
@@ -312,6 +336,7 @@ def compare_historical_documents(
             for identity, row in rows_by_identity.items()
         }
         reference_errors: list[dict[str, Any]] = []
+        period_mismatch_errors: list[dict[str, Any]] = []
         for reference in references:
             role = str(reference.get("role") or "")
             declared_role = plan["source_selection"]["primary_role"]
@@ -330,22 +355,48 @@ def compare_historical_documents(
             )
             if (not context_ok or not filters_ok or not reference_module
                     or reference_module.get("status") != "EXTRACTED"):
-                reference_errors.append({
+                failed_period_only = (
+                    is_since_inception
+                    and filters_ok
+                    and not context_ok
+                    and all(
+                        c.get("status") == "MATCH" or "截止日" in str(c.get("label") or "")
+                        for c in context_checks
+                    )
+                    and any(
+                        c.get("status") != "MATCH" and "截止日" in str(c.get("label") or "")
+                        for c in context_checks
+                    )
+                )
+                error_entry = {
                     "role": role, "filename": document.get("filename"),
                     "status": "UNRESOLVED", "context_checks": context_checks,
                     "document_filters": document_filters,
-                    "message": (reference_module or {}).get("review_message")
-                    or "参考文件身份、报告时点或章节结构未满足规则要求。",
-                })
+                    "message": (
+                        "参考报告期末与招募说明书业绩截止日不一致，未核对成立以来累计业绩。"
+                        if failed_period_only
+                        else (reference_module or {}).get("review_message")
+                        or "参考文件身份、报告时点或章节结构未满足规则要求。"
+                    ),
+                }
+                if failed_period_only:
+                    period_mismatch_errors.append(error_entry)
+                else:
+                    reference_errors.append(error_entry)
                 continue
             ref_single_share = target_single_share and not any(_share_class(r) for r in reference_module.get("rows", []))
             doc_rows_by_identity: dict[tuple[str, ...], list[dict[str, Any]]] = {}
             for row in reference_module.get("rows", []):
                 if row.get("row_evidence", {}).get("status") != "LOCATED" or row.get("schema_warnings"):
                     continue
-                reference_row = _annual_reference_row(
-                    row, document, known_share_starts, single_share=ref_single_share,
-                )
+                if is_since_inception:
+                    if not _is_since_inception_label(row.get("label") or ""):
+                        continue
+                    reference_row = row
+                else:
+                    reference_row = _annual_reference_row(
+                        row, document, known_share_starts, single_share=ref_single_share,
+                    )
                 identity = _identity(reference_row, plan, single_share=ref_single_share)
                 if identity and identity in comparisons:
                     doc_rows_by_identity.setdefault(identity, []).append(reference_row)
@@ -371,6 +422,9 @@ def compare_historical_documents(
                             "row": row,
                             "conflict": True,
                         })
+
+        if is_since_inception and period_mismatch_errors and not any(comp["sources"] for comp in comparisons.values()):
+            reference_errors.extend(period_mismatch_errors)
 
         for comparison in comparisons.values():
             sources = comparison["sources"]
@@ -470,16 +524,21 @@ def performance_modules_for_report(
         for row in item["rows"]:
             target = row["target"]
             share = target.get("share_class")
-            share_text = "" if not share or share == "__single__" else str(share).strip()
+            share_norm = str(share or "").strip().lower()
+            share_text = "" if not share or share_norm in {"__single__", "all", "none", "null", "unknown"} else str(share).strip()
             target_year = _row_year(target)
             t_start = _row_value(target, "period_start")
             t_end = _row_value(target, "period_end")
             is_cumulative = _is_iso_date(t_start) and _is_iso_date(t_end) and t_start[:4] != t_end[:4]
-            if not row["sources"] and target_year.isdecimal():
+            is_since_inception = item["rule_id"] == "performance.since_inception" or _is_since_inception_label(target.get("label") or "")
+            if not row["sources"] and target_year.isdecimal() and not is_since_inception:
                 if not is_cumulative:
                     uncovered_identities.add((target_year, share_text))
                 continue
-            row_label = f"{target_year} 年" if target_year else target.get("label") or "年度区间待核实"
+            if is_since_inception:
+                row_label = "自基金合同生效起至今"
+            else:
+                row_label = f"{target_year} 年" if target_year else target.get("label") or "年度区间待核实"
             if share_text:
                 row_label += f" {share_text} 类" if len(share_text) == 1 else f" {share_text}"
             row_id = "|".join(row["identity"])
