@@ -82,8 +82,12 @@ def _matching_date(
     return None, None
 
 
+def _strip_running_page_prefix(value: str) -> str:
+    return re.sub(r"^(?:第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?|\d+\s*/\s*\d+)+", "", value).strip()
+
+
 def _extract_product_name(text: str, role: str) -> str | None:
-    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    compact = _strip_running_page_prefix(re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)))
     fund_suffix = r"(?:\((?:LOF|QDII|FOF|MOM|ETF)\))?"
     if role == "product_summary":
         match = re.search(
@@ -91,30 +95,30 @@ def _extract_product_name(text: str, role: str) -> str | None:
             r"(?:\([^)]{1,40}\))*(?:基金)?产品资料概要",
             compact,
         )
-        return match.group("name") if match else None
+        return _strip_running_page_prefix(match.group("name")) if match else None
     if role == "prospectus":
-        lines = [re.sub(r"\s+", "", unicodedata.normalize("NFKC", line)) for line in text.splitlines()]
+        lines = [_strip_running_page_prefix(re.sub(r"\s+", "", unicodedata.normalize("NFKC", line))) for line in text.splitlines()]
         lines = [line for line in lines if line]
         end_rx = re.compile(r"基金(?:\([A-Za-z0-9/+\-]{1,12}\))?$")
         for index, line in enumerate(lines):
             marker = line.find("招募说明书")
             if marker < 0:
                 continue
-            title_prefix = line[:marker].removesuffix("更新的").removesuffix("更新")
+            title_prefix = _strip_running_page_prefix(line[:marker].removesuffix("更新的").removesuffix("更新"))
             if end_rx.search(title_prefix) and len(title_prefix) >= 4:
                 return title_prefix
             # Many prospectus covers put the fund name and document title on
             # adjacent lines. Prefer that title block over the running header,
             # which may be followed by a page number and manager name.
             if index:
-                previous = lines[index - 1]
+                previous = _strip_running_page_prefix(lines[index - 1])
                 if end_rx.search(previous) and len(previous) >= 4:
                     return previous
         wrapped = re.search(
             rf"(?P<name>[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9（）()·]{{2,120}}?基金{fund_suffix})(?:更新的|更新)?招募说明书",
             compact,
         )
-        return wrapped.group("name") if wrapped else None
+        return _strip_running_page_prefix(wrapped.group("name")) if wrapped else None
     if role == "periodic_report":
         match = re.search(
             rf"(?P<name>[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9（）()·]{{2,100}}?基金(?:\([A-Za-z0-9/+\-]{{1,12}}\))?)"
@@ -122,7 +126,7 @@ def _extract_product_name(text: str, role: str) -> str | None:
             r"(?:第\s*[1-4一二三四]\s*季度|半年度|年度|中期)?报告",
             compact,
         )
-        return match.group("name") if match else None
+        return _strip_running_page_prefix(match.group("name")) if match else None
     return None
 
 
@@ -204,6 +208,18 @@ def _extract_fund_codes(text: str) -> list[str]:
     for index, match in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else min(len(compact), match.end() + 32)
         value = re.search(r"[0-9]{6}", compact[match.end():end])
+        if value:
+            codes.append(value.group(0))
+    codes.extend(re.findall(r"([0-9]{6})(?=[（(](?:前端|后端)[）)])", compact))
+    return list(dict.fromkeys(codes))
+
+
+def _extract_front_back_codes(text: str) -> list[str]:
+    """Collect explicitly labelled front-end and back-end fee trading codes."""
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    codes: list[str] = []
+    for match in re.finditer(r"(?:前端|后端)(?:交易|收费)?代码", compact):
+        value = re.search(r"[0-9]{6}", compact[match.end():match.end() + 24])
         if value:
             codes.append(value.group(0))
     codes.extend(re.findall(r"([0-9]{6})(?=[（(](?:前端|后端)[）)])", compact))
@@ -321,6 +337,7 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
         identity_text = all_text if role == "periodic_report" else first_text
         code = _extract_fund_code(identity_text)
         identity_codes = _extract_fund_codes(identity_text)
+        front_back_codes = _extract_front_back_codes(identity_text)
         if code and code not in identity_codes:
             identity_codes.insert(0, code)
         portfolio_period_end_interval: tuple[date, date] | None = None
@@ -427,6 +444,14 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
                 version_date_interval = (filename_date[0], filename_date[0])
                 version_date_quote = f"文件名日期前缀：{filename_date[1]}"
                 version_date_source = "filename"
+        compact_cover = re.sub(r"\s+", "", unicodedata.normalize("NFKC", cover_text))
+        share_match = re.search(r"\([^()]*[\u3400-\u9fff]([A-Z])(?:类(?:份额)?|份额)?\)(?:基金产品资料概要|$)", compact_cover) if role == "product_summary" else None
+        inception = None
+        if role == "product_summary":
+            compact_opening = re.sub(r"\s+", "", unicodedata.normalize("NFKC", first_text))
+            start_match = re.search(r"基金合同生效日(?:期)?[:：]?(\d{4}年\d{1,2}月\d{1,2}日)", compact_opening)
+            if start_match:
+                inception, _ = _matching_date(start_match[1])
         return {
             "filename": filename,
             "filename_date_interval": _serialize_interval((filename_date[0], filename_date[0]) if filename_date else None),
@@ -444,6 +469,9 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
             "fund_short_name": short_product_name,
             "fund_code": code,
             "fund_codes": identity_codes,
+            "front_back_codes": front_back_codes,
+            "share_class": share_match[1] if share_match else None,
+            "inception_date": inception[0].isoformat() if inception else None,
             "date_label": date_label,
             "date_interval": _serialize_interval(date_interval),
             "date_quote": date_quote,
@@ -528,13 +556,14 @@ def preflight_summary_documents(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate summary task roles and collect identity/date facts for rule execution."""
     documents = payload["documents"]
     summary = _document_metadata(documents["product_summary"]["filename"], documents["product_summary"]["content"], "product_summary")
-    report = _document_metadata(documents["periodic_report"]["filename"], documents["periodic_report"]["content"], "periodic_report")
+    report_doc = documents.get("periodic_report")
+    report = _document_metadata(report_doc["filename"], report_doc["content"], "periodic_report") if report_doc else None
     status, message = "READY", None
     if not summary.get("is_product_summary"):
         status, message = "WRONG_TARGET_TYPE", "左侧文件未识别为产品资料概要，请检查上传文件。"
-    elif report.get("is_product_summary"):
+    elif report and report.get("is_product_summary"):
         status, message = "WRONG_REFERENCE_TYPE", "主要依据文件识别为产品资料概要，应上传定期报告。"
-    elif report.get("is_prospectus") or not report.get("is_periodic_report"):
+    elif report and (report.get("is_prospectus") or not report.get("is_periodic_report")):
         status, message = "WRONG_REFERENCE_TYPE", "主要依据文件未识别为定期报告，请检查上传文件。"
     if "prospectus" in documents:
         prospectus = _document_metadata(documents["prospectus"]["filename"], documents["prospectus"]["content"], "prospectus")
@@ -542,6 +571,22 @@ def preflight_summary_documents(payload: dict[str, Any]) -> dict[str, Any]:
             status, message = "WRONG_SUPPLEMENT_TYPE", "补充依据文件未识别为招募说明书，请检查上传文件。"
     else:
         prospectus = None
+    if "previous_product_summary" in documents:
+        previous_product_summary = _document_metadata(
+            documents["previous_product_summary"]["filename"],
+            documents["previous_product_summary"]["content"],
+            "product_summary",
+        )
+        if status == "READY" and not previous_product_summary.get("is_product_summary"):
+            status, message = "WRONG_SUPPLEMENT_TYPE", "上一期产品资料概要文件未识别为产品资料概要，请检查上传文件。"
+    else:
+        previous_product_summary = None
+    extra = {}
+    for role, doc in documents.items():
+        if role.startswith("summary_report_"):
+            extra[role] = _document_metadata(doc["filename"], doc["content"], "periodic_report")
+            if status == "READY" and not extra[role].get("is_periodic_report"):
+                status, message = "WRONG_SUPPLEMENT_TYPE", f"补充文件 {doc['filename']} 的实际类型与所选用途不符。"
     return {
         "status": status,
         "blocked": status != "READY",
@@ -549,6 +594,8 @@ def preflight_summary_documents(payload: dict[str, Any]) -> dict[str, Any]:
         "product_summary": summary,
         "periodic_report": report,
         "prospectus": prospectus,
+        "previous_product_summary": previous_product_summary,
+        **extra,
     }
 
 

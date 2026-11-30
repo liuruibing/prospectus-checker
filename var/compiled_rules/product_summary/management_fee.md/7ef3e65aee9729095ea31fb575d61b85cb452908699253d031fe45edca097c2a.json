@@ -1,0 +1,141 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "management_fee.md",
+    "stable_rule_id": "management_fee"
+  },
+  "source_sha256": "7ef3e65aee9729095ea31fb575d61b85cb452908699253d031fe45edca097c2a",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-11T09:37:00+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "management_fee",
+    "rule_scope": "product_summary",
+    "display_title": "管理费率",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "费用信息",
+    "search_intent": {
+      "target_description": "产品资料概要中本基金管理费年费率；仅比较年费率百分比。",
+      "preferred_sections": [
+        "产品资料概要的费用相关内容",
+        "定期报告中的管理费、管理人报酬及相关费用说明",
+        "招募说明书中的基金费用计提、标准和支付相关条款"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "费用相关内容"
+        ],
+        "periodic_report": [
+          "管理费、管理人报酬及相关费用说明"
+        ],
+        "prospectus": [
+          "基金费用计提、标准和支付相关条款"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "CONFIRMED_ABSENT"
+              },
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "CONFIRMED_ABSENT"
+              }
+            ]
+          ],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "本规则比较单一事实：本基金管理费年费率，无逐行身份、层级或范围匹配。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "确认双方对应内容均为本基金管理费，且适用对象和费率适用时点明确；不以文档级基金名称或代码作前置门禁。",
+      "scope_conditions": [
+        "仅比较本基金管理费年费率百分比，不以实际发生金额、计提基数或计算公式代替。",
+        "报告期末、报告送出日期、招募说明书版本日期和概要编制日期分别记录，不要求报告期末等于概要编制日。",
+        "招募说明书须指向同一基金，版本日期不晚于概要编制日，条款明确载明本基金现行管理费年费率，且无未来生效日期或其他明确相反披露。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告送出日不晚于概要编制日",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.sent_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {
+        "prospectus": [
+          {
+            "label": "招募说明书版本日期不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "management_fee_annual_rate",
+          "label": "管理费年费率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "引用目标概要及所选参考来源中支持管理费年费率、费用项目和适用对象判断的原文证据。",
+      "结合章节含义与上下文定位管理费；管理人报酬等表述须由条款确认确为本基金管理费。",
+      "仅将管理费年费率百分比作为比较值；不得以实际发生金额、计提基数或计算公式替代。",
+      "保留定期报告的实际证据状态；检索未完成、状态未解决或证据未核实不得表述为已确认未披露。"
+    ],
+    "review_conditions": [
+      "基金身份、费用项目、适用对象、费率适用时点或原文证据无法确认时，保留待复核并说明缺少的信息。",
+      "招募说明书候选须由其自身原文确认同一基金、明确载明本基金现行管理费年费率，且不存在未来生效日期或其他明确相反披露；仅有历史调整公告标题或发布日期不足以证明费率变更或生效时间。",
+      "选用来源后，若条款明确规定未来生效，或存在与拟比较费率相反的明确披露，不得据此判定概要编制时点的费率一致或差异。",
+      "适用时点和费用对象均已确认且无相反披露时，费率数值相同判为一致；确认口径相同而数值不同判为差异。"
+    ]
+  }
+}

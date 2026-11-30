@@ -1,0 +1,281 @@
+{
+  "description": "模拟数据，仅用于接口联调，不代表真实费率或真实业务记录。",
+  "records": [
+    {
+      "fund_code": "040003",
+      "share_class": "A",
+      "effective_from": "2025-01-01",
+      "effective_to": "2025-12-31",
+      "reference_id": "MOCK-040003-A-2025",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "0.27",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.05",
+          "unit": "percent"
+        },
+        {
+          "category": "销售服务费",
+          "value": "0.25",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "72000",
+          "unit": "CNY",
+          "period": "2025",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2025",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "0.57",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "518880",
+      "share_class": "",
+      "scope": "fund",
+      "effective_from": "2026-01-01",
+      "effective_to": "2026-12-31",
+      "reference_id": "MOCK-518880-FUND-2026",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "0.50",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.10",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "140000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "0.67",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "040009",
+      "share_class": "A",
+      "effective_from": "2025-01-01",
+      "effective_to": "2025-12-31",
+      "reference_id": "MOCK-040009-A-2025",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "0.60",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.20",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "30000",
+          "unit": "CNY",
+          "period": "2025",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "80000",
+          "unit": "CNY",
+          "period": "2025",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "0.99",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "040001",
+      "share_class": "",
+      "scope": "fund",
+      "effective_from": "2026-01-01",
+      "effective_to": "2026-12-31",
+      "reference_id": "MOCK-040001-FUND-2026",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "1.2",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.2",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "63000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "1.42",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "040007",
+      "share_class": "",
+      "scope": "fund",
+      "effective_from": "2026-01-01",
+      "effective_to": "2026-12-31",
+      "reference_id": "MOCK-040007-FUND-2026",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "1.2",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.2",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "50000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "1.41",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "159632",
+      "share_class": "",
+      "scope": "fund",
+      "effective_from": "2026-01-01",
+      "effective_to": "2026-12-31",
+      "reference_id": "MOCK-159632-FUND-2026",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "0.60",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.20",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "80000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "0.80",
+        "unit": "percent"
+      }
+    },
+    {
+      "fund_code": "040180",
+      "share_class": "A",
+      "scope": "share",
+      "effective_from": "2026-01-01",
+      "effective_to": "2026-12-31",
+      "reference_id": "MOCK-040180-A-2026",
+      "operating_fees": [
+        {
+          "category": "管理费",
+          "value": "0.15",
+          "unit": "percent"
+        },
+        {
+          "category": "托管费",
+          "value": "0.05",
+          "unit": "percent"
+        },
+        {
+          "category": "审计费用",
+          "value": "30000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        },
+        {
+          "category": "信息披露费",
+          "value": "120000",
+          "unit": "CNY",
+          "period": "2026",
+          "amount_type": "annual_estimate"
+        }
+      ],
+      "comprehensive_rate": {
+        "category": "基金运作综合费率",
+        "value": "0.29",
+        "unit": "percent"
+      }
+    }
+  ]
+}

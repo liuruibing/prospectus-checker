@@ -47,7 +47,12 @@ _PROTOCOL_SCOPE_ALIASES = {
 
 def _canonical_unit(unit: Any) -> str:
     value = normalize_text(str(unit or "")).lower()
-    return _UNIT_ALIASES.get(value, value)
+    if value in _UNIT_ALIASES:
+        return _UNIT_ALIASES[value]
+    stripped = re.sub(r"[（(][^）)]*[）)]", "", value).strip()
+    if stripped in _UNIT_ALIASES:
+        return _UNIT_ALIASES[stripped]
+    return stripped or value
 
 def _disclosure_key(disclosure: dict[str, Any], matching: dict[str, Any]) -> tuple[str, str] | None:
     period = "".join(ch for ch in str(disclosure.get("period_end") or "") if ch.isdigit())
@@ -106,9 +111,21 @@ def _match_empty_disclosures(
     right_pairs = _dedup_no_data(right)
     if not left_pairs or not right_pairs:
         return []
-    if [k for k, _ in left_pairs] != [k for k, _ in right_pairs]:
-        return []
-    return [(l_item, r_item) for (_, l_item), (_, r_item) in zip(left_pairs, right_pairs)]
+    if [k for k, _ in left_pairs] == [k for k, _ in right_pairs]:
+        return [(l_item, r_item) for (_, l_item), (_, r_item) in zip(left_pairs, right_pairs)]
+    if (
+        len(left_pairs) == 1
+        and left_pairs[0][0][1] == "()"
+        and all(k[0] == left_pairs[0][0][0] for k, _ in right_pairs)
+    ):
+        return [(left_pairs[0][1], r_item) for _, r_item in right_pairs]
+    if (
+        len(right_pairs) == 1
+        and right_pairs[0][0][1] == "()"
+        and all(k[0] == right_pairs[0][0][0] for k, _ in left_pairs)
+    ):
+        return [(l_item, right_pairs[0][1]) for _, l_item in left_pairs]
+    return []
 
 
 def _no_data_conflicts_with_rows(
@@ -346,6 +363,10 @@ def compare_declared_field(
     if operation == "decimal":
         equal = _numeric_equal(left, right)
     elif operation == "semantic":
+        left_norm = _generic_normalize_identity(left.get("raw_text"), "text")
+        right_norm = _generic_normalize_identity(right.get("raw_text"), "text")
+        if semantic_status == "MISMATCH" and left_norm and left_norm == right_norm:
+            return "MATCH"
         if semantic_status in {"MATCH", "MISMATCH"}:
             return semantic_status
         equal = None
@@ -853,6 +874,13 @@ def _generic_compare_module(
     comparison_fields = plan["comparison"]["fields"]
     is_semantic_module = bool(comparison_fields) and all(f.get("operation") == "semantic" for f in comparison_fields)
 
+    _negative_fact_re = re.compile(
+        r"^(?:(?:根据本基金合同(?:的)?规定|注|说明)?[：:，,]?)?"
+        r"(?:(?:本基金|基金|本报告期(?:末|内)?|截至本报告期末|报告期末|期末)[^。；\n]{0,36})?"
+        r"(?:未持有|不持有|无持有|未投资|不投资|未参与|不参与|未进行|不进行|未发生|没有|不存在|不适用|无)"
+        r"[^。；\n]{0,24}[。.]?$"
+    )
+
     def _only_negative_semantic_rows(rows: list[dict[str, Any]]) -> bool:
         if not rows or not is_semantic_module:
             return False
@@ -860,15 +888,43 @@ def _generic_compare_module(
             fields = row.get("fields") or {}
             fact = (fields.get(comparison_fields[0]["field"]) or {}).get("raw_text")
             norm = normalize_text(str(fact or "")).strip("。；;，, ")
-            if not norm or norm not in {"无", "不适用", "未持有", "无投资"}:
+            if not norm or re.search(r"\d", norm):
+                return False
+            if norm in {"无", "不适用", "未持有", "无投资"}:
+                continue
+            if not _negative_fact_re.fullmatch(norm):
                 return False
         return True
 
+    def _synthesize_no_data_from_rows(
+        module: dict[str, Any], doc: dict[str, Any], rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        period = (doc.get("document_info") or {}).get("period_end")
+        disclosures = []
+        for row in rows:
+            fact_entry = (row.get("fields") or {}).get(comparison_fields[0]["field"]) or {}
+            quote = str(fact_entry.get("raw_text") or (row.get("row_evidence") or {}).get("quote") or "").strip()
+            evidence = fact_entry.get("evidence") or row.get("row_evidence")
+            disclosures.append({
+                "status": "NO_DATA",
+                "period_end": period,
+                "scope": {"disclosure_scope": "all"},
+                "quote": quote,
+                "evidence": evidence,
+            })
+        return {**module, "disclosures": disclosures}
+
     if not left_rows and right_rows:
-        if left_module.get("disclosures") and right_module.get("disclosures") and _only_negative_semantic_rows(right_rows):
+        has_explicit_no_data = any(d.get("status") == "NO_DATA" for d in (left_module.get("disclosures") or []))
+        if has_explicit_no_data and _only_negative_semantic_rows(right_rows):
+            if not right_module.get("disclosures"):
+                right_module = _synthesize_no_data_from_rows(right_module, right_doc, right_rows)
             right_rows = []
     elif left_rows and not right_rows:
-        if left_module.get("disclosures") and right_module.get("disclosures") and _only_negative_semantic_rows(left_rows):
+        has_explicit_no_data = any(d.get("status") == "NO_DATA" for d in (right_module.get("disclosures") or []))
+        if has_explicit_no_data and _only_negative_semantic_rows(left_rows):
+            if not left_module.get("disclosures"):
+                left_module = _synthesize_no_data_from_rows(left_module, left_doc, left_rows)
             left_rows = []
 
     if not left_rows and right_rows:
@@ -903,6 +959,27 @@ def _generic_compare_module(
         pairs = _match_empty_disclosures(
             with_period(left_module, left_doc), with_period(right_module, right_doc), matching,
         )
+        left_disc = left_module.get("disclosures") or []
+        right_disc = right_module.get("disclosures") or []
+        both_not_disclosed = (
+            not pairs
+            and left_module.get("status") == "EXTRACTED"
+            and right_module.get("status") == "EXTRACTED"
+            and bool(left_disc)
+            and bool(right_disc)
+            and all(item.get("status") == "NOT_DISCLOSED" for item in left_disc)
+            and all(item.get("status") == "NOT_DISCLOSED" for item in right_disc)
+        )
+        if both_not_disclosed:
+            return {
+                **base,
+                "status": "NOT_APPLICABLE",
+                "differences": [],
+                "checks": [],
+                "review_message": "双方均未披露该类投资品种，不适用本次核对。",
+                "prospectus_disclosures": left_disc,
+                "periodic_disclosures": right_disc,
+            }
         checks = [
             _field_difference(
                 f"{rule_id}:disclosure:{index}", "无数据披露", "disclosure_status",
@@ -923,12 +1000,26 @@ def _generic_compare_module(
                 "periodic_disclosures": right_module.get("disclosures", [])}
 
     target_only = common_only or (target_population == "target_document" and matching["reference_superset_allowed"])
+    unresolved_rows: set[str] = set()
     if (semantic_pairs is not None and common_only and len(comparison_fields) == 1
             and comparison_fields[0]["operation"] == "semantic"):
         left_index = {f"fact:{i}": left_rows[i] for i, _, _ in semantic_pairs}
         right_index = {f"fact:{i}": right_rows[j] for i, j, _ in semantic_pairs}
         semantic_checks = {f"fact:{i}": status for i, _, status in semantic_pairs}
-        unresolved_rows = set()
+        if partial_structure_unresolved and semantic_pairs:
+            # For common_rows semantic checks, partial unresolved rows on one side
+            # cannot hide any opposite-side conflict when the opposite side is
+            # structurally complete and every one of its rows is already paired.
+            right_complete_and_covered = (
+                right_module.get("status") == "EXTRACTED"
+                and len({j for _, j, _ in semantic_pairs}) == len(right_rows)
+            )
+            left_complete_and_covered = (
+                left_module.get("status") == "EXTRACTED"
+                and len({i for i, _, _ in semantic_pairs}) == len(left_rows)
+            )
+            if right_complete_and_covered or left_complete_and_covered:
+                partial_structure_unresolved = False
     else:
         left_index, right_index, unresolved_rows = _generic_align_rows(
             left_rows, right_rows, matching, "target_document" if target_only else "both_documents",
@@ -985,11 +1076,16 @@ def _generic_compare_module(
                 ev = val.get("evidence") or {}
                 if ev.get("status") == "LOCATED":
                     return True
-                return (
-                    val.get("value_kind") == "DASH"
-                    and ev.get("status") == "QUOTE_ONLY"
-                    and (row.get("row_evidence") or {}).get("status") == "LOCATED"
-                )
+                if ev.get("status") != "QUOTE_ONLY":
+                    return False
+                row_ev = row.get("row_evidence") or {}
+                if row_ev.get("status") != "LOCATED":
+                    return False
+                if val.get("value_kind") == "DASH":
+                    return True
+                row_quote = normalize_text(row_ev.get("quote"))
+                field_quote = normalize_text(ev.get("quote") or val.get("raw_text"))
+                return bool(row_quote and field_quote and field_quote in row_quote)
 
             if not (_field_ev_ok(left_value, left_row) and _field_ev_ok(right_value, right_row)):
                 unresolved = True
@@ -1027,7 +1123,10 @@ def _generic_compare_module(
     messages = []
     if common_only and not checks:
         status = "UNRESOLVED_STRUCTURE"
-        messages.append("双方未找到可唯一对应且有证据的共有事实。")
+        msg = f"招募说明书提取到 {len(left_rows)} 条、定期报告提取到 {len(right_rows)} 条，未能自动配对共有内容，请人工核对。"
+        if partial_structure_unresolved:
+            msg += "部分条文原文定位未通过，已暂停自动结论。"
+        messages.append(msg)
     if unresolved_rows:
         messages.append("部分行身份或适用范围不能唯一匹配，已保留待复核状态。")
     if scope_unresolved:

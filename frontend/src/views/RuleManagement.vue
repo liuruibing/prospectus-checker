@@ -36,6 +36,7 @@
                     >
                       <i :class="rule.is_common ? 'el-icon-setting' : 'el-icon-document'" aria-hidden="true" />
                       <span class="rule-nav-copy"><strong>{{ rule.title }}</strong></span>
+                      <span v-if="rule.execution_badge" class="rule-exec-badge" :class="'mode-' + rule.execution_mode">{{ rule.execution_badge }}</span>
                       <i v-if="isActive(rule)" class="el-icon-arrow-right rule-nav-arrow" aria-hidden="true" />
                     </button>
                   </div>
@@ -50,13 +51,16 @@
               <div class="rule-editor-toolbar">
                 <div class="rule-editor-file">
                   <div class="rule-editor-breadcrumb">
-                    <span>{{ activeRule.scope_label }}</span>
+                    <span>{{ displayGroup(activeRule.scope, activeRule.scope_label).label }}</span>
                     <span v-if="activeRule.category_label"> / {{ activeRule.category_label }}</span>
                   </div>
                   <strong>{{ activeRule.title }}</strong>
                 </div>
                 <div class="rule-editor-actions">
-                  <el-button v-if="!editing" type="primary" icon="el-icon-edit-outline" @click="enterEditMode">编辑规则</el-button>
+                  <template v-if="!editing">
+                    <el-button v-if="activeRule.editable !== false" type="primary" icon="el-icon-edit-outline" @click="enterEditMode">编辑规则</el-button>
+                    <el-tag v-else size="small" type="info" class="rule-readonly-tag"><i class="el-icon-lock" /> 系统托管（只读）</el-tag>
+                  </template>
                   <template v-else>
                     <el-button :disabled="saving" @click="cancelEdit">取消编辑</el-button>
                     <el-button :disabled="!dirty || saving" icon="el-icon-refresh" @click="reloadRule">还原</el-button>
@@ -65,6 +69,7 @@
                 </div>
               </div>
               <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="rule-editor-error" />
+              <el-alert v-if="activeRule.execution_notice" :title="activeRule.execution_notice" :type="activeRule.execution_mode === 'routed_portfolio' ? 'info' : 'warning'" :closable="false" show-icon class="rule-exec-notice" />
               <div v-if="!editing" class="rule-preview-content" v-loading="loadingRule">
                 <div class="rule-preview-toolbar"><span>规则内容</span></div>
                 <article class="rule-markdown-preview" v-html="renderedMarkdown" />
@@ -126,7 +131,7 @@ export default {
     dirty() { return !!this.activeRule && this.editing && this.serializeDraft() !== this.baselineSerialized; },
     visibleGroups() {
       const needle = this.query.trim().toLocaleLowerCase();
-      const subgroupOrder = ["全局规则", "核对章节", "基金基本信息", "投资信息", "费用信息"];
+      const subgroupOrder = ["全局规则", "核对章节", "历史业绩", "基金基本信息", "投资信息", "费用信息"];
       const summaryItemOrder = [
         "基金简称", "基金代码", "基金管理人", "基金托管人", "基金合同生效日",
         "基金经理", "开始担任本基金经理的日期", "场内简称与扩位证券简称",
@@ -139,10 +144,11 @@ export default {
       };
       const groups = new Map();
       this.rules.forEach((rule) => {
+        const display = this.displayGroup(rule.scope, rule.scope_label);
         const category = rule.category_label || (rule.is_common ? "全局规则" : (rule.scope === "investment" ? "核对章节" : "未分类"));
-        if (needle && !`${rule.title} ${rule.filename} ${rule.scope_label} ${category}`.toLocaleLowerCase().includes(needle)) return;
-        if (!groups.has(rule.scope)) groups.set(rule.scope, { scope: rule.scope, label: rule.scope_label, count: 0, subgroupMap: new Map() });
-        const group = groups.get(rule.scope);
+        if (needle && !`${rule.title} ${rule.filename} ${display.label} ${rule.scope_label} ${category}`.toLocaleLowerCase().includes(needle)) return;
+        if (!groups.has(display.key)) groups.set(display.key, { scope: display.key, label: display.label, count: 0, subgroupMap: new Map() });
+        const group = groups.get(display.key);
         group.count += 1;
         if (!group.subgroupMap.has(category)) group.subgroupMap.set(category, []);
         group.subgroupMap.get(category).push(rule);
@@ -174,6 +180,11 @@ export default {
       .catch(() => next(false));
   },
   methods: {
+    displayGroup(scope, fallbackLabel) {
+      if (scope === "investment" || scope === "historical_performance") return { key: "prospectus", label: "招募说明书" };
+      if (scope === "product_summary") return { key: "product_summary", label: "产品资料概要" };
+      return { key: scope, label: fallbackLabel || scope };
+    },
     subgroupKey(scope, label) { return `${scope}::${label}`; },
     isSubgroupCollapsed(scope, label) {
       if (this.query.trim()) return false;
@@ -230,7 +241,11 @@ export default {
       await this.fetchRule(active);
       this.editing = true;
     },
-    enterEditMode() { this.editing = true; this.error = ""; },
+    enterEditMode() {
+      if (!this.activeRule || this.activeRule.editable === false) return;
+      this.editing = true;
+      this.error = "";
+    },
     async cancelEdit() {
       if (this.dirty) {
         try { await this.$confirm("放弃尚未保存的修改？", "取消编辑", { confirmButtonText: "放弃修改", cancelButtonText: "继续编辑", type: "warning" }); }
@@ -352,3 +367,33 @@ export default {
   },
 };
 </script>
+
+<style scoped>
+.rule-exec-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.rule-exec-badge.mode-fee_api,
+.rule-exec-badge.mode-dedicated_performance {
+  background: var(--amber-3);
+  color: var(--amber-11);
+}
+.rule-exec-badge.mode-routed_portfolio {
+  background: var(--blue-3);
+  color: var(--blue-11);
+}
+.rule-exec-notice {
+  margin: 8px 16px 0;
+  width: auto;
+}
+.rule-readonly-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+</style>

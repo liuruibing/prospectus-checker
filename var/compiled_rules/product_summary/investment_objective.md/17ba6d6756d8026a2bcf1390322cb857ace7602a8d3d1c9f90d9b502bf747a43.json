@@ -1,0 +1,15 @@
+{
+  "protocol_version": "zh-rule-compiler-v1",
+  "prompt_version": "rule-interpretation-5",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "investment_objective.md",
+    "stable_rule_id": "investment_objective"
+  },
+  "source_sha256": "17ba6d6756d8026a2bcf1390322cb857ace7602a8d3d1c9f90d9b502bf747a43",
+  "base_sha256": "e1ac29b7e20865930e0d67de09c9c4018856467e4d6cc8131a090aef305bac69",
+  "public_rules_sha256": "1a6a5768b8e2263d55fcf18cabbfd0a9c130dacea05717c8e37acc6864d621ce",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-10T03:56:50+00:00",
+  "execution_markdown": "+++\nitem_id = \"investment_objective\"\nmodule_id = \"investment_details\"\ntarget_section_path = [\"基金投资与净值表现\"]\nlabel = \"投资目标\"\nvalue_type = \"text\"\ndisplay_order = 9\nexcel_row = 9\nexcel_source_cell = \"Sheet1!A10:B10\"\nsearch_terms = [\"投资目标\"]\nsection_hints_by_role = { product_summary = [\"基金投资与净值表现\", \"基金投资\"], periodic_report = [\"基金产品说明\", \"产品说明\", \"基金产品概况\", \"基金简介\", \"基金基本情况\"] }\nprimary_source = { role = \"periodic_report\" }\nperiod_policy = \"current_identity\"\nunit_policy = \"preserve_source_unit\"\ncomparison_policy = \"semantic_with_identity_and_scope\"\n+++\n\n## 核对对象与来源\n核对产品资料概要中的基金投资目标，以适用定期报告为主参考来源。不得自动将招募说明书或其他未列明文件作为补充来源。产品资料概要可优先查找“基金投资与净值表现”“基金投资”等相关章节；定期报告可优先查找“基金产品说明”“产品说明”“基金产品概况”“基金简介”“基金基本情况”等相关章节。章节名称可能因产品和报告版本变化，应结合完整标题及上下文查找，不得仅凭页码或单个关键词认定已披露。\n\n## 比较与判定\n比较投资目标的实质内容，包括目标对象、目标方向及必要的限定条件，并结合基金身份、指标对象、份额、期间和生效时点判断适用性。允许不改变业务含义的措辞差异，不因出现相同关键词、相近数值或主基金身份就认定一致。只有参考来源明确披露互斥目标或相反条件时，才判定差异。\n\n若定期报告仅作概括表述，未复述产品资料概要中的量化限制或附加条件，不得推定为相反；应标记待确认，并保留概要中缺少核实的具体内容。\n\n## 待复核\n基金身份、指标对象、适用份额或期间无法对应，来源未完整检索，原文证据不能核实，或规则中列出的限制条件无法确认时，保留待复核状态，并说明缺少的证据。"
+}

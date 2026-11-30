@@ -1,0 +1,163 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "asset_backed_holdings_资产支持证券投资明细.md",
+    "stable_rule_id": "investment.asset_backed_holdings"
+  },
+  "source_sha256": "970cf1c8258bc5f538533970db4dc98b680195e7a9b7f3ff8f78e362bc0039a1",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:13+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.asset_backed_holdings",
+    "rule_scope": "investment",
+    "display_title": "资产支持证券投资明细",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "search_intent": {
+      "target_description": "在招募说明书和定期报告的投资组合报告内查找资产支持证券投资明细，保留整体表头、跨页续表、行名及单位，优先定位正文标题。",
+      "preferred_sections": [
+        "资产支持证券投资明细",
+        "资产支持证券投资"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "资产支持证券投资明细",
+          "资产支持证券投资"
+        ],
+        "periodic_report": [
+          "资产支持证券投资明细",
+          "资产支持证券投资"
+        ]
+      },
+      "include_continuations": true
+    },
+    "row_matching": {
+      "identity_description": "优先用原文证券代码匹配；缺代码时用原文证券名称并确保唯一。",
+      "identity_fields": [
+        "security_code",
+        "security_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "security_name"
+      ],
+      "identity_headers": {
+        "security_code": [
+          "证券代码"
+        ],
+        "security_name": [
+          "证券名称"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按证券代码优先匹配，缺代码时以唯一证券名称匹配。",
+      "scope_conditions": [
+        "按招募说明书实际披露的行核对，定期报告的明细可为超集；报告独有行和排名变化不列差异。",
+        "证券名称、持有数量、公允价值、占基金资产净值比例按原文字段和口径比较。"
+      ],
+      "context_checks": [
+        {
+          "label": "组合报告期末完全一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "security_name",
+          "label": "证券名称",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "证券名称"
+          ]
+        },
+        {
+          "field": "holding_quantity",
+          "label": "持有数量",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "数量",
+            "持有数量"
+          ]
+        },
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值的比例"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "同时保留原文身份、字段、页码和单元格位置，严格区分空白、横线、零及未提取。",
+      "保留整体表头、跨页续表、行名及单位；续页优先以重复表头确认列语义，不能依据相同行名或数值猜测拼表。",
+      "优先定位正文标题，不能从相似的会计附注或其他品种取表；目录标题只用于定位，不能直接当作正文。",
+      "引用尽量覆盖从行标识到目标单元格的连续内容；漏掉中间文本时检查唯一对应的原始单元格，关系有歧义时待复核。"
+    ],
+    "review_conditions": [
+      "数量单位须按原文明示的份、张或其他单位核验，单位不明时保留待复核。",
+      "只有双方均披露且口径一致的数值才可比较；空白、横线、零及未提取须严格区分。",
+      "明确无持仓或不适用须有对应章节原文，没有表格时按明确无持仓原文记录披露，不从其他章节补表；缺少章节、列或引用不完整时保留待复核。",
+      "无持仓覆盖的是该品种整体，不能把前几名当作无持仓的范围。"
+    ]
+  }
+}

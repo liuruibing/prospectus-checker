@@ -1,0 +1,125 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "portfolio_notes_投资组合报告附注.md",
+    "stable_rule_id": "investment.portfolio_notes"
+  },
+  "source_sha256": "62940b06c3aca9b1715ab8a4def10c44b3486ec2449bf184da80ad3763b6d6d7",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-27T11:23:04+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.portfolio_notes",
+    "rule_scope": "investment",
+    "display_title": "投资组合报告附注",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合",
+    "search_intent": {
+      "target_description": "投资组合报告附注中关于发行主体监管事项、投资决策程序和股票备选库的完整段落及相关跨页引用。",
+      "preferred_sections": [
+        "投资组合报告附注",
+        "发行主体监管事项",
+        "投资决策程序",
+        "股票备选库"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告附注及相关子节"
+        ],
+        "periodic_report": [
+          "投资组合报告附注及相关子节"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按稳定事实键逐项对齐同一事实；稳定事实键由事项类别、主体及必要范围构成，原文行名和引用仅用于定位。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "比较双方共同披露、可以唯一对齐且有确切原文定位的同一事实。",
+      "scope_conditions": [
+        "确认基金身份一致；至少一项双方均披露的身份事实一致，所有双方均披露的身份事实不得冲突。缺少某一项身份事实不单独阻断比较。",
+        "双方投资组合报告期末必须完全一致；任一方缺失或不一致时阻断逐事实比较并待复核。"
+      ],
+      "context_checks": [
+        {
+          "label": "投资组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "semantic_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条事实保留双方可定位的完整连续原文引用及页码；引用须能证明事实，且不得以转述替代原文引用。",
+      "引用可包含紧邻的小标题或主体文字，以区分同页重复原句；证据须可追溯至 PDF 原文和物理页坐标。",
+      "仅在双方事实可唯一对齐、范围明确且引用充分时作比较；明确冲突保留双方证据。"
+    ],
+    "review_conditions": [
+      "依据实际标题、上下文和相邻子节确定段落边界，保留完整段落及跨页引用；目录标题仅用于定位，不作为正文。",
+      "仅比较同一发行主体的同一监管事项，以及相同范围的投资决策和股票库合规事实；以证券身份、事件性质和时间窗口区分事实。",
+      "分别记录不同主体、结论口径、期间、范围及计量字段；避免重复记录同一事实，不得将整节作为一条事实。",
+      "常见附注事实键优先使用以下模板：监管处罚|<主体简称或全称>|<期间>；投资决策程序|上述受处罚主体；其他发行主体无处罚|<期间>；股票备选库；估值与持仓附注|<主题>。",
+      "其他资产、转股期可转债及流通受限由各自有标题的子章节核对，不在本规则重复。",
+      "单侧事实不报缺失差异；双方无可对应事实、口径不明、事实身份不能唯一确认或引用不足时待复核。",
+      "基金身份冲突、无任何可比身份事实或名称无法唯一确认时待复核；不得用文件名推断基金身份。",
+      "双方报告期末不一致或任一方报告期末缺失时，不继续逐行比较，整体待复核并说明原因。"
+    ]
+  }
+}

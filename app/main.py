@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import re
@@ -8,21 +9,25 @@ import secrets
 import time
 import traceback
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from threading import RLock
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import pymupdf as fitz
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai import make_provider
+from app.fee_reference import router as fee_reference_router
 from app.audit import TaskAuditStore
 from app.comparison import compare_documents
 from app.runtime import InvestmentComparisonWorkflow, ProductSummaryVerificationWorkflow, WorkflowContext, WorkflowEngine, WorkflowRegistry
@@ -30,6 +35,8 @@ from app.summary_check import RULE_VERSION as SUMMARY_RULE_VERSION
 from app.summary_check import capture_product_summary_rule_snapshot
 from app.extraction import capture_investment_rule_snapshot
 from app.preflight import _apply_consistent_batch_fund_names, _document_metadata
+from app.pdf_worker import shutdown_pdf_pool
+from app.retention import run_retention_from_env
 from app.rule_store import RuleConflictError, get_rule, list_rules, save_rule
 from app.rule_compiler import (
     RuleCompilationError, _is_plain_chinese_rule,
@@ -44,20 +51,16 @@ _task_log_root = Path(os.getenv("PROSPECTUS_TASK_LOG_DIR", str(ROOT / "var" / "t
 if not _task_log_root.is_absolute():
     _task_log_root = ROOT / _task_log_root
 AUDIT_STORE = TaskAuditStore(_task_log_root)
-PREVIEW_LIMIT = 4
+PREVIEW_LIMIT = 2
 PREVIEW_PDFS: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
 JOB_LIMIT = 20
-JOBS: OrderedDict[str, dict] = OrderedDict(
-    (job["job_id"], job)
-    for job in reversed(AUDIT_STORE.recent_jobs(JOB_LIMIT))
-    if job.get("job_id")
-)
+JOBS: OrderedDict[str, dict] = OrderedDict()
 JOB_TASKS: dict[str, asyncio.Task] = {}
 JOB_LOCK = RLock()
 PREVIEW_LOCK = RLock()
 INTAKE_BATCHES: OrderedDict[str, dict] = OrderedDict()
-INTAKE_TTL_SECONDS = 30 * 60
-INTAKE_BATCH_LIMIT = 3
+INTAKE_TTL_SECONDS = 10 * 60
+INTAKE_BATCH_LIMIT = 10
 INTAKE_FILE_LIMIT = 100
 INTAKE_TOTAL_BYTES_LIMIT = 160 * 1024 * 1024
 INTAKE_LOCK = RLock()
@@ -269,7 +272,44 @@ def _recover_interrupted_jobs() -> None:
 _recover_interrupted_jobs()
 
 
-app = FastAPI(title="招募说明书核对", version="0.1.0")
+class _CachedStaticFiles(StaticFiles):
+    def __init__(self, *args, cache_control: str = "public, max-age=86400", **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._cache_control = cache_control
+
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200 and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = self._cache_control
+        return response
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await asyncio.to_thread(run_retention_from_env, ROOT, task_root=_task_log_root)
+    try:
+        yield
+    finally:
+        shutdown_pdf_pool()
+
+
+_root_path = os.getenv("PROSPECTUS_ROOT_PATH", "").strip()
+app = FastAPI(title="招募说明书核对", version="0.1.0", lifespan=_lifespan, root_path=_root_path)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+_cors_origins = [
+    origin.strip()
+    for origin in os.getenv("PROSPECTUS_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+app.include_router(fee_reference_router)
 PROCESS_SOURCE_FINGERPRINT = runtime_source_fingerprint(ROOT)
 provider = make_provider()
 workflow_registry = WorkflowRegistry([InvestmentComparisonWorkflow(), ProductSummaryVerificationWorkflow()])
@@ -284,8 +324,10 @@ class RuleUpdatePayload(BaseModel):
 class BatchTaskGroup(BaseModel):
     workflow: Literal["investment", "summary"]
     core_file_id: str = Field(min_length=1, max_length=12)
-    periodic_file_id: str = Field(min_length=1, max_length=12)
+    periodic_file_id: str | None = Field(default=None, min_length=1, max_length=12)
     prospectus_file_id: str | None = Field(default=None, max_length=12)
+    previous_summary_file_id: str | None = Field(default=None, max_length=12)
+    additional_report_file_ids: list[str] = Field(default_factory=list, max_length=20)
     historical_file_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
@@ -334,6 +376,11 @@ async def get_rule_file(scope: str, filename: str) -> dict:
 async def update_rule_file(scope: str, filename: str, payload: RuleUpdatePayload) -> dict:
     try:
         current = get_rule(scope, filename)
+        if not current.get("editable", True):
+            raise HTTPException(
+                status_code=403,
+                detail=current.get("execution_notice") or "该规则由系统专项逻辑托管，不支持在线编辑",
+            )
         if current["sha256"] != payload.expected_sha256:
             raise RuleConflictError("文件已被其他操作更新，请重新载入后再保存")
         if filename.startswith("common_"):
@@ -712,8 +759,13 @@ async def _process_job(job_id: str, workflow_id: str, context: WorkflowContext) 
             "exception_type": type(exc).__name__,
         })
     finally:
+        if isinstance(context.input_val, dict):
+            context.input_val.clear()
         with JOB_LOCK:
             JOB_TASKS.pop(job_id, None)
+            JOBS.pop(job_id, None)
+        fitz.TOOLS.store_shrink(100)
+        gc.collect()
 
 
 @app.post("/api/jobs", status_code=202)
@@ -809,12 +861,21 @@ async def _read_optional_pdf(upload: UploadFile | None, role: str) -> tuple[str,
 @app.post("/api/product-summary/jobs", status_code=202)
 async def create_product_summary_job(
     product_summary: UploadFile = File(...),
-    periodic_report: UploadFile = File(...),
-    prospectus: UploadFile | None = File(None),
+    periodic_report: UploadFile | None = None,
+    prospectus: UploadFile | None = None,
+    additional_reports: Annotated[list[UploadFile] | None, File()] = None,
+    previous_product_summary: UploadFile | None = None,
 ) -> dict:
-    if not periodic_report or not periodic_report.filename:
+    if periodic_report is not None and not periodic_report.filename:
         raise HTTPException(status_code=422, detail="产品资料概要核对必须上传定期报告")
-    uploads = {"product_summary": product_summary, "periodic_report": periodic_report, "prospectus": prospectus}
+    if len(additional_reports or []) > 20:
+        raise HTTPException(status_code=422, detail="最多提供 20 份补充定期报告")
+    uploads = {
+        "product_summary": product_summary, "periodic_report": periodic_report,
+        "prospectus": prospectus,
+        "previous_product_summary": previous_product_summary,
+        **{f"summary_report_{i}": upload for i, upload in enumerate(additional_reports or [], 1)},
+    }
     loaded = await asyncio.gather(*(_read_optional_pdf(upload, role) for role, upload in uploads.items()))
     source_docs: dict[str, dict] = {}
     stored_docs: dict[str, tuple[str, bytes]] = {}
@@ -828,8 +889,8 @@ async def create_product_summary_job(
             "metadata": {},
         }
         stored_docs[role] = (filename, content)
-    if "product_summary" not in source_docs or "periodic_report" not in source_docs:
-        raise HTTPException(status_code=422, detail="产品资料概要和定期报告为必需文件")
+    if "product_summary" not in source_docs:
+        raise HTTPException(status_code=422, detail="必须上传产品资料概要")
     rule_snapshot = capture_product_summary_rule_snapshot()
     run_id = secrets.token_urlsafe(18)
     context = WorkflowContext(
@@ -916,6 +977,7 @@ async def preview_upload_batch(
             "fund_full_name": metadata.get("fund_full_name"),
             "fund_short_name": metadata.get("fund_short_name"),
             "fund_code": metadata.get("fund_code"),
+            "share_class": metadata.get("share_class"),
             "report_subtype": metadata.get("report_subtype"),
             "date_interval": metadata.get("display_date_interval") or metadata.get("date_interval"),
             "date_label": metadata.get("display_date_label") or metadata.get("date_label"),
@@ -977,10 +1039,12 @@ async def submit_upload_batch(payload: BatchTaskSubmit) -> dict:
             seen_cores.add(group.core_file_id)
             core_role = "prospectus" if group.workflow == "investment" else "product_summary"
             core = selected_document(group.core_file_id, core_role)
-            periodic = selected_document(group.periodic_file_id, "periodic_report")
+            periodic = selected_document(group.periodic_file_id, "periodic_report") if group.periodic_file_id else None
             if group.core_file_id == group.periodic_file_id:
                 raise ValueError("核心文件和定期报告不能是同一个文件")
             if group.workflow == "investment":
+                if periodic is None:
+                    raise ValueError("招募说明书核对必须选择定期报告")
                 prospectus_period = _intake_portfolio_period_end(core.get("metadata") or {})
                 report_period = _intake_report_period_end(periodic.get("metadata") or {})
                 if prospectus_period and report_period and prospectus_period != report_period:
@@ -1008,7 +1072,7 @@ async def submit_upload_batch(payload: BatchTaskSubmit) -> dict:
                 )
             else:
                 compiled_date = _intake_date(core.get("metadata") or {})
-                send_date = _intake_report_send_date(periodic.get("metadata") or {})
+                send_date = _intake_report_send_date((periodic or {}).get("metadata") or {})
                 if compiled_date and send_date and compiled_date < send_date:
                     raise ValueError(
                         f"产品概要编制日期（{compiled_date}）必须大于等于定期报告送出日期（{send_date}），仅允许匹配送出日期不晚于编制日期的定期报告"
@@ -1019,9 +1083,34 @@ async def submit_upload_batch(payload: BatchTaskSubmit) -> dict:
                         raise ValueError("补充招募说明书不能与核心文件或定期报告重复")
                     supplement = selected_document(group.prospectus_file_id, "prospectus")
                     prospectus = UploadFile(filename=supplement["filename"], file=BytesIO(supplement["content"]))
+                previous_summary = None
+                if group.previous_summary_file_id:
+                    if group.previous_summary_file_id in {group.core_file_id, group.periodic_file_id, group.prospectus_file_id}:
+                        raise ValueError("上一期产品资料概要不能与当前核心文件或其他依据文件重复")
+                    prev_doc = selected_document(group.previous_summary_file_id, "product_summary")
+                    prev_compiled_date = _intake_date(prev_doc.get("metadata") or {})
+                    if compiled_date and prev_compiled_date and prev_compiled_date >= compiled_date:
+                        raise ValueError(
+                            f"上一期产品资料概要编制日期（{prev_compiled_date}）必须早于当前产品资料概要编制日期（{compiled_date}）"
+                        )
+                    previous_summary = UploadFile(filename=prev_doc["filename"], file=BytesIO(prev_doc["content"]))
                 summary_upload = UploadFile(filename=core["filename"], file=BytesIO(core["content"]))
-                periodic_upload = UploadFile(filename=periodic["filename"], file=BytesIO(periodic["content"]))
-                job = await create_product_summary_job(summary_upload, periodic_upload, prospectus)
+                periodic_upload = UploadFile(filename=periodic["filename"], file=BytesIO(periodic["content"])) if periodic else None
+                extra_reports = []
+                for file_id in dict.fromkeys(group.additional_report_file_ids):
+                    if file_id == group.periodic_file_id:
+                        continue
+                    extra = selected_document(file_id, "periodic_report")
+                    extra_reports.append(UploadFile(filename=extra["filename"], file=BytesIO(extra["content"])))
+                summary_kwargs = {"previous_product_summary": previous_summary} if previous_summary is not None else {}
+                if extra_reports:
+                    job = await create_product_summary_job(
+                        summary_upload, periodic_upload, prospectus, extra_reports, **summary_kwargs
+                    )
+                else:
+                    job = await create_product_summary_job(
+                        summary_upload, periodic_upload, prospectus, **summary_kwargs
+                    )
             created.append(job)
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
@@ -1061,9 +1150,19 @@ async def rerun_comparison_job(job_id: str, force_refresh: bool = Query(True)) -
 
     if job.get("workflow_id") == "product-summary-verification":
         summary_upload = stored_upload("product_summary", "产品资料概要.pdf")
-        periodic_upload = stored_upload("periodic_report", "定期报告.pdf")
+        periodic_upload = stored_upload("periodic_report", "定期报告.pdf", required=False)
         prospectus_upload = stored_upload("prospectus", "招募说明书.pdf", required=False)
-        return await create_product_summary_job(summary_upload, periodic_upload, prospectus_upload)
+        previous_summary_upload = stored_upload("previous_product_summary", "上一期产品资料概要.pdf", required=False)
+        extras = [stored_upload(role, "补充定期报告.pdf") for role in (job.get("document_names") or {})
+                  if re.fullmatch(r"summary_report_\d+", role)]
+        summary_kwargs = {"previous_product_summary": previous_summary_upload} if previous_summary_upload is not None else {}
+        if extras:
+            return await create_product_summary_job(
+                summary_upload, periodic_upload, prospectus_upload, extras, **summary_kwargs
+            )
+        return await create_product_summary_job(
+            summary_upload, periodic_upload, prospectus_upload, **summary_kwargs
+        )
 
     if job.get("workflow_id") == "historical-performance-verification":
         history_roles = sorted(
@@ -1144,7 +1243,13 @@ async def batch_delete_comparison_jobs(payload: BatchJobDeletePayload) -> dict:
 
 @app.get("/api/jobs")
 async def list_comparison_jobs() -> dict:
-    return {"jobs": [_job_view(job) for job in AUDIT_STORE.recent_jobs(100)]}
+    summaries = await asyncio.to_thread(AUDIT_STORE.job_summaries)
+    return {
+        "jobs": [
+            {**summary, "trace_url": f"/api/jobs/{summary.get('job_id')}/trace"}
+            for summary in summaries[:100]
+        ]
+    }
 
 
 @app.get("/api/tasks")
@@ -1166,7 +1271,8 @@ async def query_comparison_tasks(
         raise HTTPException(status_code=422, detail="报告区间开始日期不能晚于结束日期")
     keyword = q.strip().casefold()
     matches = []
-    for job in AUDIT_STORE.job_summaries():
+    summaries = await asyncio.to_thread(AUDIT_STORE.job_summaries)
+    for job in summaries:
         if workflow_id and (job.get("workflow_id") or "prospectus-periodic-comparison") != workflow_id:
             continue
         if status and job.get("status") != status:
@@ -1234,12 +1340,12 @@ async def get_comparison_job(job_id: str) -> dict:
         job = JOBS.get(job_id)
     if job is None:
         try:
-            job = AUDIT_STORE.load_job(job_id)
+            job = await asyncio.to_thread(AUDIT_STORE.load_job, job_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if job is None:
         raise HTTPException(status_code=404, detail="核对任务不存在或已过期")
-    return _job_view(job, include_result=True)
+    return await asyncio.to_thread(_job_view, job, True)
 
 
 @app.post("/v1/workflows/{workflow_id}/runs")
@@ -1259,51 +1365,69 @@ async def render_page(preview_id: str, page_number: int, scale: float = 1.5) -> 
     if entry is None:
         raise HTTPException(status_code=404, detail="PDF 预览已失效，请重新上传")
     filename, content = entry
+    document = None
     try:
         document = fitz.open(stream=content, filetype="pdf")
         if not 1 <= page_number <= document.page_count:
-            document.close()
             raise HTTPException(status_code=404, detail="PDF 页码超出范围")
         page = document[page_number - 1]
         pixmap = page.get_pixmap(matrix=fitz.Matrix(max(0.6, min(float(scale), 2.5)), max(0.6, min(float(scale), 2.5))), alpha=False)
         image = pixmap.tobytes("png")
-        document.close()
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"PDF 页面渲染失败：{filename}") from exc
+    finally:
+        if document is not None:
+            document.close()
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+def _render_job_pdf_page(pdf_path: Path, page_number: int, scale: float) -> bytes | None:
+    document = fitz.open(pdf_path)
+    try:
+        if not 1 <= page_number <= document.page_count:
+            return None
+        page = document[page_number - 1]
+        factor = max(0.6, min(float(scale), 2.5))
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(factor, factor), alpha=False)
+        return pixmap.tobytes("png")
+    finally:
+        document.close()
 
 
 @app.get("/api/jobs/{job_id}/documents/{document_role}/pages/{page_number}/image")
 async def render_job_page(job_id: str, document_role: str, page_number: int, scale: float = 1.5) -> Response:
-    if document_role not in {"prospectus", "periodic_report", "product_summary", "annual_report"} and not re.fullmatch(r"historical_report_\d{3}", document_role):
+    if document_role not in {"prospectus", "periodic_report", "product_summary", "previous_product_summary", "annual_report"} and not re.fullmatch(r"historical_report_\d{3}|summary_report_[1-9]\d?", document_role):
         raise HTTPException(status_code=404, detail="任务文档不存在")
     try:
-        pdf_path = AUDIT_STORE.artifact_path(job_id, f"inputs/{document_role}.pdf")
+        pdf_path = await asyncio.to_thread(AUDIT_STORE.artifact_path, job_id, f"inputs/{document_role}.pdf")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if pdf_path is None:
         raise HTTPException(status_code=404, detail="任务原始 PDF 不存在或已清理")
     try:
-        document = fitz.open(pdf_path)
-        if not 1 <= page_number <= document.page_count:
-            document.close()
-            raise HTTPException(status_code=404, detail="PDF 页码超出范围")
-        page = document[page_number - 1]
-        factor = max(0.6, min(float(scale), 2.5))
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(factor, factor), alpha=False)
-        image = pixmap.tobytes("png")
-        document.close()
-    except HTTPException:
-        raise
+        image = await asyncio.to_thread(_render_job_pdf_page, pdf_path, page_number, scale)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"PDF 页面渲染失败：{pdf_path.name}") from exc
+    if image is None:
+        raise HTTPException(status_code=404, detail="PDF 页码超出范围")
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
-app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+app.mount("/static", _CachedStaticFiles(directory=ROOT / "static"), name="static")
 
 
 @app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(ROOT / "static" / "index.html")
+async def index() -> HTMLResponse:
+    bundle_path = ROOT / "static" / "app.bundle.js"
+    try:
+        version = str(int(bundle_path.stat().st_mtime))
+    except OSError:
+        version = "0"
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    html = re.sub(
+        r"/static/app\.bundle\.js(?:\?v=[^\"'\s>]+)?",
+        f"/static/app.bundle.js?v={version}",
+        html,
+    )
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})

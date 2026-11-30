@@ -1,0 +1,135 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "benchmark.md",
+    "stable_rule_id": "benchmark"
+  },
+  "source_sha256": "b6298d12dc02f59ff03189a8e5b419edeb17d3360b968f1be92fb56b4ea31771",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:38:15+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "benchmark",
+    "rule_scope": "product_summary",
+    "display_title": "业绩比较基准",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "在产品资料概要中查找并核对业绩比较基准的完整构成、指数或收益率名称、权重及连接关系等要素。",
+      "preferred_sections": [
+        "基金投资与净值表现",
+        "基金投资"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "基金投资与净值表现",
+          "基金投资"
+        ],
+        "periodic_report": [
+          "基金产品说明",
+          "产品说明",
+          "基金产品概况",
+          "基金简介",
+          "基金基本情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "本指标为单一事实/段落披露，不按表格逐行身份匹配。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对产品资料概要披露的业绩比较基准与适用定期报告披露的业绩比较基准在完整构成、指数或收益率名称、权重及连接关系等要素上是否针对同一适用时点一致。",
+      "scope_conditions": [
+        "比较范围限定为业绩比较基准的完整构成、指数或收益率名称、权重及连接关系等要素。",
+        "仅比较同一基金、同一指标对象、适用份额及同一适用时点的业绩比较基准披露。"
+      ],
+      "context_checks": [],
+      "context_check_groups": [
+        {
+          "label": "来源时点基准（概要送出日优先，缺失时用编制日）",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "定期报告送出日不晚于概要送出日",
+              "target_path": "document.metadata.sent_date",
+              "reference_path": "document.metadata.sent_date",
+              "operation": "reference_before_or_equal"
+            },
+            {
+              "label": "定期报告送出日不晚于概要编制日",
+              "target_path": "document.metadata.compiled_date",
+              "reference_path": "document.metadata.sent_date",
+              "operation": "reference_before_or_equal"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "benchmark_composition",
+          "label": "业绩比较基准完整构成",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        },
+        {
+          "field": "benchmark_index_names",
+          "label": "指数或收益率名称",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        },
+        {
+          "field": "benchmark_weights",
+          "label": "权重",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        },
+        {
+          "field": "benchmark_connection",
+          "label": "连接关系",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "需取得产品资料概要中业绩比较基准原文及所在章节证据。",
+      "需取得适用定期报告中业绩比较基准完整构成原文及报告期、送出日期证据。",
+      "若涉及业绩比较基准变更，需取得变更日期、生效时点及定期报告报告期覆盖关系证据。",
+      "无法确认变更日期、报告期间或过渡口径时，保留待复核并说明缺少的证据。"
+    ],
+    "review_conditions": [
+      "基金身份、指标对象、适用份额或期间无法对应时，保留待复核。",
+      "若概要说明业绩比较基准在特定日期变更，应结合该日期与定期报告所描述的报告期判断两侧是否适用于同一时点；报告期早于新基准生效日时，不得仅因旧报告记载与新概要不同就判定披露错误。",
+      "无法确认变更日期、报告期间或过渡口径时，标记待复核；只有确认两侧针对同一适用时点仍不一致，才能判定差异。",
+      "允许不改变业务含义的措辞差异；不能只凭相同词语、相近数值或主基金身份推断完整一致。"
+    ]
+  }
+}

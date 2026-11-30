@@ -1,0 +1,122 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "portfolio_notes_投资组合报告附注.md",
+    "stable_rule_id": "investment.portfolio_notes"
+  },
+  "source_sha256": "b9b8e85006ca8dfe471136fe12a02a12a7ecaf2e9f59dd5566bc84eced8066c9",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:24:50+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.portfolio_notes",
+    "rule_scope": "investment",
+    "display_title": "投资组合报告附注",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合",
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告正文中定位“投资组合报告附注”关于发行主体监管事项、投资决策程序和股票备选库的段落，并与定期报告对应披露事实核对。",
+      "preferred_sections": [
+        "投资组合报告",
+        "投资组合报告附注"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "投资组合报告附注"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "投资组合报告附注"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按事项、主体及必要范围生成稳定事实键（row_key）；原文行名和引用仅用于定位，逐条事实独立对齐，不把整节当作一条事实。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "核对同一发行主体的同一监管事项，以及相同范围的投资决策和股票备选库合规事实；以证券身份、事件性质和时间窗口区分事实，并以稳定事实键逐条对齐。",
+      "scope_conditions": [
+        "仅核对双方共同披露、可以唯一对齐且有确切原文定位的事实；单侧事实不报缺失差异。",
+        "以证券身份、事件性质和时间窗口区分事实；不同主体、结论口径、期间、范围、计量字段分别记录。",
+        "其他资产、转股期可转债及流通受限由各自有标题的子章节核对，不在本规则重复。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "每条事实必须返回稳定事实键（row_key），原文行名及引用仅用于定位，不能替代事实键。",
+      "引用必须原样摘录可以证明该事实的完整连续原文，并保留页码和可定位原文；引用可带紧邻的小标题或主体文字，以区分同页重复的原句。",
+      "只核对双方共同披露、可以唯一对齐且有确切原文定位的事实；不得把整节当作一条事实，不得重复记录同一事实。",
+      "按事项、主体及必要范围构成稳定事实键；不同主体、结论口径、期间、范围、计量字段分别记录。"
+    ],
+    "review_conditions": [
+      "仅核对双方共同披露、可以唯一对齐且有确切原文定位的发行主体监管事项、投资决策程序和股票备选库合规事实；单侧事实不报缺失差异，双方无可对应事实、口径不明或引用不足时待复核。",
+      "其他资产、转股期可转债及流通受限由各自有标题的子章节核对，不在本规则重复。",
+      "对每条事实按双方原文语义比较，原文意思相同判一致，明确冲突才判差异；不把整节当作一条事实或重复记录同一事实。"
+    ]
+  }
+}

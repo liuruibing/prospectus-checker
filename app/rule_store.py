@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -71,6 +72,46 @@ def _category_meta(scope: str, path: Path, content: str) -> tuple[bool, str]:
     return False, str(group).strip() if isinstance(group, str) and group.strip() else "未分类"
 
 
+def _execution_mode_meta(scope: str, filename: str) -> dict[str, Any]:
+    default: dict[str, Any] = {
+        "execution_mode": "rule_driven",
+        "execution_badge": "",
+        "execution_notice": "",
+        "editable": True,
+    }
+    if scope != "product_summary":
+        return default
+    policy_path = RULE_ROOT / "product_summary" / "policies" / "disclosure_checks.md"
+    try:
+        markdown = policy_path.read_text(encoding="utf-8")
+        policy = json.loads(markdown.split("```json\n", 1)[1].split("```", 1)[0])
+    except (OSError, ValueError, KeyError, IndexError):
+        return default
+    stem = Path(filename).stem
+    if stem in (policy.get("fee_rules") or {}):
+        return {
+            "execution_mode": "fee_api",
+            "execution_badge": "接口核对",
+            "execution_notice": "该项当前由费用接口直接比对执行，系统已设为只读说明，不支持在线编辑。",
+            "editable": False,
+        }
+    if stem == policy.get("performance_item"):
+        return {
+            "execution_mode": "dedicated_performance",
+            "execution_badge": "专项对账",
+            "execution_notice": "该项当前由历年业绩专项对账流程执行（T-1 年核对四季报/年报，T-2 及以前核对上一期概要或年报），系统已设为只读说明，不支持在线编辑。",
+            "editable": False,
+        }
+    if stem in (policy.get("portfolio_items") or []):
+        return {
+            "execution_mode": "routed_portfolio",
+            "execution_badge": "季报路由",
+            "execution_notice": "该项由季报专项路由策略托管执行，系统已设为只读说明，不支持在线编辑。",
+            "editable": False,
+        }
+    return default
+
+
 def list_rules() -> list[dict[str, Any]]:
     entries = []
     for scope, label in RULE_SCOPES.items():
@@ -90,6 +131,7 @@ def list_rules() -> list[dict[str, Any]]:
                 "sha256": _file_hash(content),
                 "updated_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
                 "characters": len(content),
+                **_execution_mode_meta(scope, path.name),
             })
     return entries
 
@@ -108,6 +150,7 @@ def get_rule(scope: str, filename: str) -> dict[str, Any]:
         "content": content,
         "sha256": _file_hash(content),
         "updated_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
+        **_execution_mode_meta(scope, path.name),
     }
 
 

@@ -1559,3 +1559,466 @@ def test_verify_module_accepts_year_label_when_row_quote_contains_exact_year_ran
     verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {1}, section_md, {}, {})
     assert verified["status"] == "EXTRACTED"
     assert verified["rows"][0]["schema_warnings"] == []
+
+
+def test_read_pdf_reuses_pages_cache_with_independent_fitz_documents(monkeypatch):
+    doc_bytes = fitz.open()
+    page = doc_bytes.new_page(width=595, height=842)
+    page.insert_text((72, 72), "Fund Report 2025-06-30")
+    pdf_bytes = doc_bytes.tobytes()
+    doc_bytes.close()
+
+    real_open = fitz.open
+    get_text_calls = 0
+
+    class CountingPage:
+        def __init__(self, inner):
+            self._inner = inner
+            self.rect = inner.rect
+
+        def get_text(self, *args, **kwargs):
+            nonlocal get_text_calls
+            get_text_calls += 1
+            return self._inner.get_text(*args, **kwargs)
+
+    class CountingDoc:
+        def __init__(self, inner):
+            self._inner = inner
+            self.is_encrypted = inner.is_encrypted
+            self.page_count = inner.page_count
+            self.is_closed = False
+
+        def __iter__(self):
+            for idx in range(self.page_count):
+                yield CountingPage(self._inner[idx])
+
+        def __getitem__(self, idx):
+            return self._inner[idx]
+
+        def close(self):
+            self.is_closed = True
+            self._inner.close()
+
+    monkeypatch.setattr(extraction.fitz, "open", lambda *args, **kwargs: CountingDoc(real_open(*args, **kwargs)))
+    cache: dict[str, list[dict]] = {}
+    doc1, pages1 = extraction._read_pdf(pdf_bytes, "sample.pdf", pages_cache=cache)
+    first_calls = get_text_calls
+    assert first_calls == 2
+    assert len(pages1) == 1
+
+    doc2, pages2 = extraction._read_pdf(pdf_bytes, "sample.pdf", pages_cache=cache)
+    assert get_text_calls == first_calls
+    assert pages2 == pages1
+    doc1.close()
+    assert doc1.is_closed is True
+    assert doc2.is_closed is False
+    assert doc2.page_count == 1
+    assert "Fund Report" in doc2[0].get_text("text")
+    doc2.close()
+
+
+def test_value_supported_by_quote_handles_delimited_composite_values_strictly():
+    quote = "1 688775 影石创新 71,143.68 0.00 新股锁定期内"
+    assert extraction._value_supported_by_quote(quote, "71,143.68；0.00；新股锁定期内") is True
+    assert extraction._value_supported_by_quote(quote, "71,143.68; 0.00; 新股锁定期内") is True
+    # Reversed order or fabricated numbers must be rejected.
+    assert extraction._value_supported_by_quote(quote, "新股锁定期内；71,143.68") is False
+    assert extraction._value_supported_by_quote(quote, "71,143.68；99.99；新股锁定期内") is False
+
+    table_cache = {
+        1: [{
+            "matrix": [["1", "688775", "影石创新", "71,143.68", "0.00", "新股锁定期内"]],
+            "cells_by_row": [[[10, 10, 30, 20], [35, 10, 80, 20], [85, 10, 140, 20], [145, 10, 200, 20], [205, 10, 235, 20], [240, 10, 320, 20]]],
+        }]
+    }
+    bbox = extraction._table_quote_bbox(table_cache, 1, quote, "影石创新", "71,143.68；0.00；新股锁定期内", "disclosure_fact")
+    assert bbox == [145.0, 10.0, 320.0, 20.0]
+
+    class StubPage:
+        rect = type("Rect", (), {"width": 595.0, "height": 842.0})()
+        def search_for(self, q, **kw):
+            return []
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    pages = [{"page": 1, "width": 595.0, "height": 842.0, "text": quote, "blocks": []}]
+    ev = extraction._evidence(
+        StubDoc(), pages,
+        {"page": 1, "quote": quote, "raw_text": "71,143.68；0.00；新股锁定期内"},
+        table_cache=table_cache, row_label="影石创新", field_key="disclosure_fact",
+    )
+    assert ev["status"] == "LOCATED"
+    assert ev["bbox"] == [145.0, 10.0, 320.0, 20.0]
+
+
+def test_table_quote_bbox_recovers_wrapped_reordered_table_quotes():
+    horiz_table = {
+        6: [{
+            "matrix": [
+                ["期间数据和指标", "2024年", "2023年", "2022年"],
+                ["本期基金份额净值增长率", "17.38%", "-9.65%", "-20.32%"],
+            ],
+            "cells_by_row": [
+                [[10, 10, 90, 25], [100, 10, 150, 25], [160, 10, 210, 25], [220, 10, 270, 25]],
+                [[10, 30, 90, 50], [100, 30, 150, 50], [160, 30, 210, 50], [220, 30, 270, 50]],
+            ],
+        }],
+        50: [{
+            "matrix": [
+                ["代码", "名称", "持仓市值", "合约乘数", "公允价值", "公允价值变动"],
+                ["IF2509", "沪深300股指期货2509", "1,800", "2,098,980,000.00", "106,985,400.00", "-"],
+            ],
+            "cells_by_row": [
+                [[10, 10, 50, 25], [60, 10, 140, 25], [150, 10, 190, 25], [200, 10, 280, 25], [290, 10, 360, 25], [370, 10, 400, 25]],
+                [[10, 30, 50, 55], [60, 30, 140, 55], [150, 30, 190, 55], [200, 30, 280, 55], [290, 30, 360, 55], [370, 30, 400, 55]],
+            ],
+        }],
+    }
+    rev_quote = "17.38%\n-9.65%\n-20.32%\n本期基金\n份额净值\n增长率"
+    assert extraction._table_quote_bbox(horiz_table, 6, rev_quote, "2023", "-9.65%", "nav_growth_rate") == [160.0, 30.0, 210.0, 50.0]
+    assert extraction._table_quote_bbox(horiz_table, 6, rev_quote, "2023", "", None) == [10.0, 30.0, 270.0, 50.0]
+    assert extraction._table_quote_bbox(horiz_table, 6, "17.38% 99.99% 本期基金份额净值增长率", "2023", "-9.65%", "nav_growth_rate") is None
+
+    wrap_quote = "IF2509 \n沪深300\n股指期货\n\n1,800 2,098,980,000\n.00 \n\n2509"
+    assert extraction._table_quote_bbox(horiz_table, 50, wrap_quote, "IF2509", wrap_quote, "disclosure_fact") == [10.0, 30.0, 360.0, 55.0]
+    assert extraction._table_quote_bbox(horiz_table, 50, wrap_quote, "IF2509", "", None) == [10.0, 30.0, 400.0, 55.0]
+
+
+def test_verify_prose_fact_supports_kv_table_summaries_with_header_checks():
+    row_quote = "IF2509 沪深300股指期货2509 1,800 2,098,980,000.00 106,985,400.00 -"
+    table_cache = {
+        1: [{
+            "matrix": [
+                ["", "", "持仓量（买/", "", "公允价值变动", ""],
+                ["代码", "名称", None, "合约市值(元)", None, "风险说明"],
+                [None, None, "卖）", None, "（元）", None],
+                ["", "", None, "", None, ""],
+                ["IF2509", "沪深300股指期货2509", "1,800", "2,098,980,000.00", "106,985,400.00", "-"],
+            ],
+            "cells_by_row": [
+                [[10, 5, 50, 10], [60, 5, 140, 10], [150, 5, 190, 10], [200, 5, 280, 10], [290, 5, 360, 10], [370, 5, 400, 10]],
+                [[10, 10, 50, 18], [60, 10, 140, 18], [150, 10, 190, 18], [200, 10, 280, 18], [290, 10, 360, 18], [370, 10, 400, 18]],
+                [[10, 18, 50, 24], [60, 18, 140, 24], [150, 18, 190, 24], [200, 18, 280, 24], [290, 18, 360, 24], [370, 18, 400, 24]],
+                [[10, 24, 50, 28], [60, 24, 140, 28], [150, 24, 190, 28], [200, 24, 280, 28], [290, 24, 360, 28], [370, 24, 400, 28]],
+                [[10, 30, 50, 55], [60, 30, 140, 55], [150, 30, 190, 55], [200, 30, 280, 55], [290, 30, 360, 55], [370, 30, 400, 55]],
+            ],
+        }],
+    }
+
+    class StubPage:
+        rect = type("Rect", (), {"width": 595.0, "height": 842.0})()
+        def search_for(self, q, **kw):
+            return []
+        def get_text(self, *args, **kwargs):
+            return {"blocks": []}
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    pages = [{"page": 1, "width": 595.0, "height": 842.0, "text": row_quote, "blocks": []}]
+    section = f"# Section\n\n{row_quote}\n"
+    literal_ok = "持仓量（买/卖）：1,800；合约市值(元)：2,098,980,000.00；公允价值变动（元）：106,985,400.00；风险说明：-"
+    ev_ok = extraction._verify_prose_fact(
+        StubDoc(), pages, section, {1}, 1, row_quote, literal_ok, table_cache=table_cache,
+    )
+    assert ev_ok["status"] == "LOCATED"
+    assert ev_ok["page"] == 1
+
+    # Key not in table header must be rejected.
+    ev_bad_key = extraction._verify_prose_fact(
+        StubDoc(), pages, section, {1}, 1, row_quote,
+        "持仓量（买/卖）：1,800；虚构列名：2,098,980,000.00",
+        table_cache=table_cache,
+    )
+    assert ev_bad_key["status"] == "UNVERIFIED"
+
+    # Value not in row quote (or altered number) must be rejected.
+    ev_bad_val = extraction._verify_prose_fact(
+        StubDoc(), pages, section, {1}, 1, row_quote,
+        "持仓量（买/卖）：9,999；合约市值(元)：2,098,980,000.00",
+        table_cache=table_cache,
+    )
+    assert ev_bad_val["status"] == "UNVERIFIED"
+
+
+def test_matching_table_rows_short_numeric_tokens_does_not_raise_name_error():
+    cache = {
+        1: [{
+            "matrix": [["代码", "名称", "占比"], ["010001", "国债A", "12.50"]],
+            "cells_by_row": [[], []],
+        }]
+    }
+    matches = extraction._matching_table_rows(cache, 1, "1 2 3")
+    assert matches == []
+
+
+def test_verify_module_accepts_empty_rows_not_disclosed_without_physical_page():
+    rule = {
+        "rule_id": "investment.treasury_futures",
+        "title": "国债期货投资",
+        "module_name": "国债期货投资",
+        "identity_fields": [],
+        "scope_fields": [],
+        "required_scope_fields": [],
+        "hierarchy_fields": [],
+        "fields": [],
+        "field_operations": {},
+    }
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            raise AssertionError("should not inspect PDF pages for page=None NOT_DISCLOSED")
+
+    pages = [{"page": 1, "width": 595.0, "height": 842.0, "text": "基金产品资料概要", "blocks": []}]
+    for raw_disclosure in (
+        {"status": "NOT_DISCLOSED", "period_end": "2025-09-30", "scope": {}, "page": None, "quote": ""},
+        {"status": "NOT_DISCLOSED", "period_end": "2025-09-30", "scope": {}, "page": 1, "quote": "投资组合报告"},
+    ):
+        raw_module = {
+            "rule_id": "investment.treasury_futures",
+            "found": True,
+            "scope": {},
+            "rows": [],
+            "disclosures": [raw_disclosure],
+        }
+        verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {10}, "# Empty\n", {}, {})
+        assert verified["status"] == "EXTRACTED"
+        assert verified["completeness_warnings"] == []
+        assert verified["disclosures"][0]["status"] == "NOT_DISCLOSED"
+        assert verified["disclosures"][0]["page"] is None
+
+
+def test_verify_module_accepts_found_false_not_disclosed_inside_verified_chapter():
+    rule = {
+        "rule_id": "investment.stock_holdings",
+        "title": "股票投资明细",
+        "module_name": "股票投资明细",
+        "identity_fields": [],
+        "scope_fields": [],
+        "required_scope_fields": [],
+        "hierarchy_fields": [],
+        "fields": [],
+        "field_operations": {},
+    }
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            raise AssertionError("should not inspect PDF pages for page=None NOT_DISCLOSED")
+
+    pages = [{"page": 10, "width": 595.0, "height": 842.0, "text": "§5 投资组合报告", "blocks": []}]
+    raw_module = {
+        "rule_id": "investment.stock_holdings",
+        "found": False,
+        "scope": {"market_scope": "all"},
+        "rows": [],
+        "disclosures": [{"status": "NOT_DISCLOSED", "period_end": "2025-09-30", "scope": {}, "page": None, "quote": ""}],
+    }
+    verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {10}, "## §5 投资组合报告\n", {}, {})
+    assert verified["status"] == "EXTRACTED"
+    assert verified["disclosures"][0]["status"] == "NOT_DISCLOSED"
+
+    # Without verified parent chapter pages or text, must remain UNRESOLVED_STRUCTURE.
+    no_pages = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", set(), "## §5 投资组合报告\n", {}, {})
+    assert no_pages["status"] == "UNRESOLVED_STRUCTURE"
+    no_section = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {10}, "   ", {}, {})
+    assert no_section["status"] == "UNRESOLVED_STRUCTURE"
+
+    # Empty or non-NOT_DISCLOSED disclosures must remain UNRESOLVED_STRUCTURE.
+    empty_disc = {**raw_module, "disclosures": []}
+    assert extraction._verify_module(StubDoc(), pages, empty_disc, rule, "", {10}, "## §5 投资组合报告\n", {}, {})["status"] == "UNRESOLVED_STRUCTURE"
+    uncertain_disc = {**raw_module, "disclosures": [{"status": "UNCERTAIN", "page": 10, "quote": "§5 投资组合报告"}]}
+    assert extraction._verify_module(StubDoc(), pages, uncertain_disc, rule, "", {10}, "## §5 投资组合报告\n", {}, {})["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_verify_prose_fact_tolerates_trailing_clause_punctuation_difference():
+    pdf_clause = "本基金投资的前十名证券的发行主体中，国家开发银行在报告编制日前一年内曾受到央行的处罚；中国建设银行受到处罚。"
+
+    class StubPage:
+        rect = SimpleNamespace(width=595.0, height=842.0)
+
+        def search_for(self, query):
+            if query.rstrip("。") in pdf_clause and not query.endswith("。"):
+                return [fitz.Rect(50.0, 100.0, 420.0, 118.0)]
+            return []
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    pages = [{"page": 12, "width": 595.0, "height": 842.0, "text": pdf_clause, "blocks": []}]
+    section = f"## 5.9 投资组合报告附注\n<!-- source-pages: 12 -->\n{pdf_clause}\n"
+    quote_with_period = "国家开发银行在报告编制日前一年内曾受到央行的处罚。"
+    ev = extraction._verify_prose_fact(StubDoc(), pages, section, {12}, 12, quote_with_period, quote_with_period)
+    assert ev["status"] == "LOCATED"
+    assert ev["bbox"] == [50.0, 100.0, 420.0, 118.0]
+
+    bad = extraction._verify_prose_fact(StubDoc(), pages, section, {12}, 12, "虚假银行在报告编制日前一年内曾受到央行的处罚。", "虚假银行在报告编制日前一年内曾受到央行的处罚。")
+    assert bad["status"] == "UNVERIFIED"
+
+
+def test_header_column_maps_binds_amortized_cost_to_fair_value():
+    tables = {
+        1: [{
+            "matrix": [
+                ["序号", "债券品种", "摊余成本(元)", "占基金资产净值比例（%）"],
+                ["1", "同业存单", "10,140,950,196.82", "55.64"],
+            ],
+            "columns": 4,
+            "page_width": 600,
+            "cells_by_row": [],
+        }],
+    }
+    aliases = {
+        "investment.bond_portfolio": {
+            "label": ["债券品种", "债券类别"],
+            "fair_value": ["公允价值", "公允价值（元）", "公允价值(元)", "摊余成本", "摊余成本（元）", "摊余成本(元)"],
+            "nav_ratio": ["占基金资产净值比例", "占基金资产净值比例（%）", "占基金资产净值比例(%)"],
+        },
+    }
+    maps = extraction._header_column_maps(
+        tables, aliases,
+        required_fields_by_rule={"investment.bond_portfolio": {"fair_value", "nav_ratio"}},
+        column_tolerance=0.015,
+    )
+    assert maps["investment.bond_portfolio"][1][0]["fair_value"] == 2
+    assert maps["investment.bond_portfolio"][1][0]["nav_ratio"] == 3
+
+
+def test_resolve_absent_investment_modules_strictly_gated():
+    def make_state():
+        modules = [
+            {"rule_id": "investment.asset_allocation", "status": "EXTRACTED", "rows": [{"row_key": "cash"}]},
+            {
+                "rule_id": "investment.stock_holdings",
+                "status": "UNRESOLVED_STRUCTURE",
+                "rows": [],
+                "disclosures": [],
+                "applicability": {"status": "UNRESOLVED", "evidence": None},
+                "review_message": "未定位到该模块",
+                "completeness_warnings": ["章节识别未完成：AI_EVIDENCE: 披露证据第 1 条未通过"],
+            },
+        ]
+        by_id = {
+            "investment.stock_holdings": {
+                "rule_id": "investment.stock_holdings",
+                "found": False,
+                "rows": [],
+                "source_warnings": ["章节识别未完成：AI_EVIDENCE: 披露证据第 1 条未通过"],
+            }
+        }
+        return modules, by_id
+
+    # 1. Absent from chapter_contexts + sibling EXTRACTED with rows -> promoted cleanly.
+    modules, by_id = make_state()
+    extraction._resolve_absent_investment_modules(
+        modules, by_id, {"investment.asset_allocation": {}}, {"period_end": "2025-09-30"}, "investment",
+    )
+    target = modules[1]
+    assert target["status"] == "EXTRACTED"
+    assert target["disclosures"][0]["status"] == "NOT_DISCLOSED"
+    assert target["disclosures"][0]["period_end"] == "2025-09-30"
+    assert target["completeness_warnings"] == []
+    assert "review_message" not in target
+
+    # 2. No sibling EXTRACTED with rows (unreadable/empty parent chapter) -> NOT promoted.
+    modules, by_id = make_state()
+    modules[0]["rows"] = []
+    extraction._resolve_absent_investment_modules(
+        modules, by_id, {"investment.asset_allocation": {}}, {"period_end": "2025-09-30"}, "investment",
+    )
+    assert modules[1]["status"] == "UNRESOLVED_STRUCTURE"
+
+    # 3. Present in chapter_contexts (heading exists in document) -> NOT promoted.
+    modules, by_id = make_state()
+    extraction._resolve_absent_investment_modules(
+        modules, by_id, {"investment.asset_allocation": {}, "investment.stock_holdings": {}},
+        {"period_end": "2025-09-30"}, "investment",
+    )
+    assert modules[1]["status"] == "UNRESOLVED_STRUCTURE"
+
+    # 4. Non-AI_EVIDENCE runtime/API error -> NOT promoted.
+    modules, by_id = make_state()
+    by_id["investment.stock_holdings"]["source_warnings"] = ["章节识别未完成：TimeoutError: request timed out"]
+    extraction._resolve_absent_investment_modules(
+        modules, by_id, {"investment.asset_allocation": {}}, {"period_end": "2025-09-30"}, "investment",
+    )
+    assert modules[1]["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_verify_module_accepts_single_field_chinese_label_key():
+    clause = "本报告期内，本基金投资的前十名证券的发行主体没有被监管部门立案调查的情况。"
+    rule = {
+        "rule_id": "investment.portfolio_notes",
+        "title": "投资组合报告附注",
+        "module_name": "投资组合报告附注",
+        "row_matching": {"identity_fields": ["row_key"], "scope_fields": [], "hierarchy_fields": []},
+        "fields": {"semantic": "披露事实"},
+        "field_operations": {"semantic": "semantic"},
+    }
+    pages = [{"page": 12, "width": 595.0, "height": 842.0, "text": clause, "blocks": []}]
+    section = f"## 5.9 投资组合报告附注\n<!-- source-pages: 12 -->\n{clause}\n"
+
+    class StubPage:
+        rect = SimpleNamespace(width=595.0, height=842.0)
+
+        def search_for(self, query):
+            if query in clause:
+                return [fitz.Rect(50.0, 100.0, 400.0, 118.0)]
+            return []
+
+    class StubDoc:
+        def __getitem__(self, idx):
+            return StubPage()
+
+    raw_module = {
+        "rule_id": "investment.portfolio_notes",
+        "found": True,
+        "scope": {},
+        "rows": [{
+            "row_key": "其他发行主体无处罚",
+            "row_label": "前十名证券发行主体监管事项",
+            "row_page": 12,
+            "row_quote": clause,
+            "fields": {
+                "披露事实": {"raw_text": clause, "unit": None, "page": 12, "quote": clause},
+            },
+        }],
+    }
+    verified = extraction._verify_module(StubDoc(), pages, raw_module, rule, "", {12}, section, {}, {})
+    assert verified["status"] == "EXTRACTED"
+    assert verified["rows"][0]["fields"]["semantic"]["evidence"]["status"] == "LOCATED"
+
+
+def test_header_column_maps_binds_qdii_stock_holdings_headers():
+    tables = {
+        73: [{
+            "matrix": [
+                ["序号", "公司名称(英文)", "公司名称(中文)", "证券代码", "所在证券市场", "所属国家（地区）", "数量(股)", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+                ["1", "Apple Inc", "苹果公司", "AAPL US", "纳斯达克", "美国", "10,000", "1,000,000.00", "9.50"],
+            ],
+            "columns": 9,
+            "page_width": 600,
+            "cells_by_row": [],
+        }],
+    }
+    aliases = {
+        "investment.stock_holdings": {
+            "security_code": ["证券代码", "股票代码", "代码"],
+            "security_name": ["证券名称", "股票名称", "名称", "公司名称(中文)", "公司名称(英文)"],
+            "holding_quantity": ["持有数量", "持股数量", "数量", "数量（股）", "数量(股)"],
+            "fair_value": ["公允价值", "市值", "公允价值（元）", "公允价值(元)", "公允价值（人民币元）", "公允价值(人民币元)"],
+            "nav_ratio": ["占基金资产净值比例", "占基金资产净值比例（%）", "占基金资产净值比例(%)", "占净值比例"],
+        },
+    }
+    maps = extraction._header_column_maps(
+        tables, aliases,
+        required_fields_by_rule={"investment.stock_holdings": {"security_name", "holding_quantity", "fair_value", "nav_ratio"}},
+        column_tolerance=0.015,
+    )
+    assert maps["investment.stock_holdings"][73][0]["security_code"] == 3
+    assert maps["investment.stock_holdings"][73][0]["holding_quantity"] == 6
+    assert maps["investment.stock_holdings"][73][0]["fair_value"] == 7
+    assert maps["investment.stock_holdings"][73][0]["nav_ratio"] == 8

@@ -1,0 +1,137 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "manager.md",
+    "stable_rule_id": "manager"
+  },
+  "source_sha256": "780180f12af0a1073f9c317e2563a3f1c28180578fd32b715e6ee33292788c07",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:40:45+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "manager",
+    "rule_scope": "product_summary",
+    "display_title": "基金管理人",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "在产品资料概要中查找并核对披露的基金管理人名称，关注管理该基金的法律主体是否相同，并结合规范简称、历史名称或上下文识别表述差异。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "产品说明"
+        ],
+        "prospectus": [
+          "基金管理人概况",
+          "基金管理人基本情况",
+          "基金管理人"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [
+            {
+              "fact": "primary.status",
+              "operator": "equals",
+              "value": "CONFIRMED_ABSENT"
+            }
+          ],
+          "when_any": [],
+          "candidate_review_when_any": []
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "本指标为基金管理人名称的单一事实核对，无逐行表格身份、层级或逐行范围字段。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对产品资料概要披露的基金管理人名称；以适用定期报告为主来源，仅在定期报告已确认未披露该项时，才可使用同一基金及相关时点适用的招募说明书补充。名称比较关注法律主体是否相同，并允许规范简称、历史名称或上下文可识别的表述差异。",
+      "scope_conditions": [
+        "定期报告须适用于该基金及该指标实际覆盖的报告类型。",
+        "招募说明书补充须适用于同一基金及相关时点。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于产品资料概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日不晚于产品资料概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "fund_manager_name",
+          "label": "基金管理人名称",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "提供产品资料概要中基金管理人名称及其所在章节标题、上下文原文证据。",
+      "提供定期报告对应章节的完整检索证据、原文证据，以及确认本项是否已披露或明确未披露的依据。",
+      "如使用招募说明书补充，提供其版本日期、同一基金与相关时点适用性证据，以及基金管理人名称原文证据。",
+      "提供判断名称表述差异不改变法律主体的依据，包括规范简称、历史名称或上下文说明。",
+      "提供定期报告送出日期、招募说明书版本日期与产品资料概要编制日期的来源日期证据。",
+      "检索失败、模型失败、引用未核实或候选未命中不得作为已确认未披露的证据。"
+    ],
+    "review_conditions": [
+      "基金管理人名称存在规范简称、历史名称或上下文表述差异时，须核实法律主体同一性；不能仅凭词语相同或相近认定一致。",
+      "招募说明书补充内容须与目标基金身份、披露时点及基金管理人指标对象一致，并能证明适用于概要披露时点。",
+      "章节名称可能因产品和报告版本变化，须结合完整标题及上下文查找，不以页码或单个关键词认定已披露。",
+      "若定期报告送出日期晚于产品资料概要编制日但未晚于产品资料概要送出日期，应结合送出日期判断其是否在概要披露时点可用。",
+      "若招募说明书版本日期晚于产品资料概要编制日但未晚于产品资料概要送出日期，且正文未规定更晚的未来生效日期，应结合送出日期判断其是否在概要披露时点适用。",
+      "若基金身份、指标对象、适用份额或期间、来源适用性或原文证据无法确认，保留待复核并说明缺少的证据。"
+    ]
+  }
+}

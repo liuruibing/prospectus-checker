@@ -1,0 +1,195 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "stock_holdings_股票投资明细.md",
+    "stable_rule_id": "investment.stock_holdings"
+  },
+  "source_sha256": "d26cedb3d9a9f4686ce6d91990c63e55e18b096747da1aa336f3e67d3a215797",
+  "public_rules_sha256": "76588eb52c0ad8a3cbaba84e9df6076177503ec31a1a01143fb81a11151f1acf",
+  "model": "gpt-6.1-sol",
+  "compiled_at": "2026-11-13T12:06:31+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.stock_holdings",
+    "rule_scope": "investment",
+    "display_title": "期末按公允价值占基金资产净值比例排序的股票投资明细",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "股票投资",
+    "search_intent": {
+      "target_description": "查找双方报告期末股票投资明细的完整正文章节，以招募说明书实际列出的证券为核对范围，识别明确披露范围、投资子表、市场范围、表头及跨页续表。",
+      "preferred_sections": [
+        "期末按公允价值占基金资产净值比例排序的股票投资明细",
+        "按公允价值占基金资产净值比例大小排序的股票投资明细",
+        "前N名股票投资明细",
+        "指数投资股票投资明细",
+        "积极投资股票投资明细"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告中的报告期末股票投资明细正文及其投资子表"
+        ],
+        "periodic_report": [
+          "投资组合报告中的报告期末股票投资明细正文及其投资子表"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "保留稳定的 row_key 标识已抽取业务行；跨文档按证券身份匹配，优先使用已确认的 market_scope 和规范化 security_code，并限定在对应表及 investment_scope 内。security_name 仅用于交叉核验及匹配后的字段比较。市场范围缺失时，只有对应表和投资范围内证券代码唯一且没有冲突证据，才可按代码对应；不得根据代码外观、名称或排名推断市场。同一代码出现在不同投资子表或市场范围时分别保留，不得合并。序号、排名、行号、页码及出现顺序均不参与身份判断。",
+      "identity_fields": [
+        "security_code"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "required_scope_fields": [
+        "investment_scope"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "security_code": [
+          "证券代码",
+          "股票代码"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "通过文档级基金身份、来源披露时点及报告期末检查后，在可比的投资范围、市场范围和表格披露范围内，对招募说明书列出的证券逐项核对证券名称、持有数量、公允价值及占基金资产净值比例。",
+      "scope_conditions": [
+        "披露范围记录在 module.scope；disclosure_scope 表达全量或排名披露口径，limit 仅在原文明确前N名时记录原文确认的N，不固定为十。",
+        "结合完整章节标题、子标题、表头和表注确认表格披露范围及投资类别，不以标题的字面一致作为可比性的唯一依据。",
+        "指数投资、积极投资等不同 investment_scope 分别核对，不跨投资范围合并证券；不同已确认 market_scope 分别核对。",
+        "仅以招募说明书实际列出的证券为核对范围，忽略定期报告额外披露的证券；仅排名不同不构成差异。",
+        "招募说明书要求全量而定期报告仅披露部分排名，或者参考表格不能覆盖目标披露范围时，不得据此认定证券缺失，相关核对保留待复核。",
+        "只有双方披露范围可比、相关行表抽取完整、证券身份唯一且原文确认没有对应证券时，才可认定目标核对范围内的单侧缺失；参考文件额外项目仍不作为差异。",
+        "金额及数量按准确十进制解析，处理千位分隔符、全角字符及有原文依据的单位换算；按照PDF披露值严格比较，不自动采用舍入容差。",
+        "nav_ratio 必须确认分母为基金资产净值，保留比例原文，不得与占基金总资产比例混淆。",
+        "明确未持有股票作为通用披露状态保留，并核验双方原文、报告期和适用范围；空表、横线、破折号、空白、零、缺失行和未提取分别保留，不自行解释为未持有。",
+        "只有文档前置检查、表结构、证券身份、行列对应关系和全部可比字段均确认且内容相同，才判一致；结构可靠且字段确有不同才判差异。明确缺少模块、业务行或字段时分别记录，不以未识别代替确认缺失。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告披露日期不晚于招募说明书披露日期",
+          "target_path": "document.document_info.disclosure_date",
+          "reference_path": "document.document_info.disclosure_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        },
+        {
+          "label": "双方投资组合报告期末完全一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实交叉确认",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "security_name",
+          "label": "证券名称",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "证券名称",
+            "股票名称"
+          ]
+        },
+        {
+          "field": "holding_quantity",
+          "label": "持有数量",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "持有数量",
+            "数量",
+            "数量（股）",
+            "持股数量"
+          ]
+        },
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值",
+            "公允价值（元）"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例（%）",
+            "占基金资产净值比例（％）"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "按章节语义归集完整正文，保留跨页正文、表格、列表、表注、子标题及表头；目录标题仅用于定位，页码变化不作为章节或表格结束依据。",
+      "为双方章节、披露范围、投资子表、市场范围、证券身份、字段原文及单位保留可追溯的PDF原文和物理页坐标。",
+      "表格行保留稳定 row_key、原文 label、实际可提取的身份字段和范围字段，以及本规则声明的 fields；原文及引用不因身份归一化而改写。",
+      "模型提出的行、字段、原文值及引用候选，必须由PDF文本、表格结构或OCR验证；不得生成未经验证的原文、坐标或单元格索引。",
+      "续页优先使用重复表头确认列语义；没有表头时，只有相邻页续表候选唯一、列数及版面结构吻合且能确认属于同一逻辑表，才沿用前页映射；续页坐标必须来自续页原文。",
+      "不得依据相同行名或相同数值猜测拼表；按同一逻辑表的行标识、列标题及单元格原文验证字段对应关系。",
+      "引用尽量覆盖从证券行标识到目标单元格的连续内容；引用漏掉中间文本时仍须验证唯一对应的原始单元格。",
+      "保留金额、数量及比例的原始披露值、原始单位和有依据的换算关系，并保留比例分母证据。",
+      "明确未持有股票时保留双方原文、报告期及适用范围证据，与空表、横线及未识别状态区分。",
+      "确认单侧缺失时保留双方披露范围可比、完整相关表格已抽取及对应证券确实不存在的证据；搜索失败或引用失败不能作为确认缺失的证据。",
+      "每项已确认差异保留双方证券身份、对应字段原文及可用于PDF跳转和框选的证据。"
+    ],
+    "review_conditions": [
+      "基金名称不能唯一确认基金身份时，保留待复核；不得通过文件名推断基金身份。",
+      "证券代码重复且不能结合对应表、投资范围及市场范围唯一定位，或者证券代码无法可靠规范化或确认时，保留待复核。",
+      "双方市场范围或投资范围存在冲突，或者投资范围缺少可确认的原文依据时，保留待复核。",
+      "市场范围缺失且对应表及投资范围内的代码不唯一，或存在市场冲突证据时，保留待复核，不推断市场。",
+      "表格披露范围不明确或参考范围不足以支持目标范围核对时，保留待复核，不认定证券缺失。",
+      "跨页结构不清、续表候选不唯一、表头或列语义不能确认、行表抽取完整性不能确认时，保留待复核。",
+      "字段单元格与证券行不能唯一对应、引用证据不完整或原始单元格关系存在歧义时，保留待复核。",
+      "金额或数量单位及换算依据不能确认，或者比例分母不能确认为基金资产净值时，保留待复核。",
+      "明确未持有股票的陈述与另一侧披露内容在对应范围内的关系无法确认，或者空表、横线、空白及未识别的语义不能确定时，保留待复核，不直接认定单侧出现或数值差异。"
+    ]
+  }
+}

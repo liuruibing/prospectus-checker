@@ -1,0 +1,139 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "historical_performance",
+    "filename": "since_inception_成立以来业绩.md",
+    "stable_rule_id": "performance.since_inception"
+  },
+  "source_sha256": "307ae41bf62d212406d91db0138f408d3ab44640c50e00466db34c05b636314b",
+  "public_rules_sha256": "553858c2373d11fc6405894c1c60086557e58fe942866e164cc9829bd42ee736",
+  "model": "manual-authoritative",
+  "compiled_at": "2026-11-23T10:58:26.809379+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "performance.since_inception",
+    "rule_scope": "historical_performance",
+    "display_title": "成立以来基金业绩",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "历史业绩",
+    "search_intent": {
+      "target_description": "在招募说明书“基金的业绩”及同义标题下，定位“自基金合同生效起至今”或“成立以来”的累计基金净值增长率和同期业绩比较基准收益率，按基金份额核对。",
+      "preferred_sections": [
+        "基金的业绩",
+        "基金业绩"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "基金的业绩",
+          "同义标题"
+        ],
+        "periodic_report": [
+          "基金份额净值增长率及其与同期业绩比较基准收益率的比较"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按“自基金合同生效起至今”行身份和基金份额类别对齐；原文行名承载于 label，份额来自表格上方分组标题或独立份额类别列。",
+      "identity_fields": [
+        "label",
+        "share_class"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [
+        "share_class"
+      ],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "share_class": [
+          "份额类别",
+          "基金份额类别"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按“自基金合同生效起至今”行身份和基金份额类别对齐。",
+      "scope_conditions": [
+        "仅提取“自基金合同生效起至今”或“成立以来”累计业绩行，不纳入逐年度或滚动区间数据。",
+        "参考定期报告的报告期末必须与招募说明书业绩截止日完全一致。"
+      ],
+      "context_checks": [
+        {
+          "label": "参考报告期末与招募说明书业绩截止日一致",
+          "target_path": "document.metadata.period_end",
+          "reference_path": "document.metadata.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "基金身份",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.metadata.fund_name",
+              "reference_path": "document.metadata.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.metadata.fund_code",
+              "reference_path": "document.metadata.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "nav_growth_rate",
+          "label": "基金净值增长率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "净值增长率",
+            "基金净值增长率",
+            "份额净值增长率",
+            "基金份额净值增长率"
+          ]
+        },
+        {
+          "field": "benchmark_return_rate",
+          "label": "业绩比较基准收益率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "业绩比较基准收益率",
+            "同期业绩比较基准收益率"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留招募说明书与参考报告双方 PDF 定位、原文行名、基金份额名称、百分比精度及报告期末证据。"
+    ],
+    "review_conditions": [
+      "仅比较“自基金合同生效起至今”或“成立以来”累计净值增长率与业绩比较基准收益率。",
+      "参考定期报告期末必须与招募说明书业绩截止日完全一致，不一致时标记待复核。"
+    ]
+  }
+}

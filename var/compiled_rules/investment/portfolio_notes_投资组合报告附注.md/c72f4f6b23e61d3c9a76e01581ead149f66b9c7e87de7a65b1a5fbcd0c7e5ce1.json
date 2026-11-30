@@ -1,0 +1,131 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "portfolio_notes_投资组合报告附注.md",
+    "stable_rule_id": "investment.portfolio_notes"
+  },
+  "source_sha256": "c72f4f6b23e61d3c9a76e01581ead149f66b9c7e87de7a65b1a5fbcd0c7e5ce1",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:02+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.portfolio_notes",
+    "rule_scope": "investment",
+    "display_title": "投资组合报告附注",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告正文中定位“投资组合报告附注”内关于发行主体监管事项、投资决策程序和股票备选库的段落，并结合标题、上下文和相邻子节确定边界，保留完整段落及跨页引用。",
+      "preferred_sections": [
+        "投资组合报告附注",
+        "发行主体监管事项",
+        "投资决策程序",
+        "股票备选库"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告附注",
+          "发行主体监管事项",
+          "投资决策程序",
+          "股票备选库"
+        ],
+        "periodic_report": [
+          "投资组合报告附注",
+          "发行主体监管事项",
+          "投资决策程序",
+          "股票备选库"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按同一发行主体的同一监管事项，以及相同范围的投资决策和股票库合规事实逐条对齐；以事项、主体及必要范围构成稳定事实键，原文行名保留为可定位短原文；以证券身份、事件性质和时间窗口区分事实，不同主体、结论口径、期间、范围、计量字段分别记录。",
+      "identity_fields": [
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "逐项核对同一发行主体的同一监管事项，以及相同范围的投资决策和股票库合规事实；仅对双方共同披露、可以唯一对齐且有确切原文定位的事实进行比较。",
+      "scope_conditions": [
+        "先确认同基金及投资组合期末一致。",
+        "只核对双方共同披露、可以唯一对齐且有确切原文定位的事实，单侧事实不报缺失差异。",
+        "双方无可对应事实、口径不明或引用不足时待复核。",
+        "参考来源仅为定期报告。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份交叉确认",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条事实保留双方页码和可定位原文，引用应为能够证明事实的完整连续原文，不生成转述作为引用。",
+      "跨页事实应保留完整段落及跨页引用；页码变化不表示章节或段落结束。",
+      "字段值原样引用原文；原文意思相同判一致，明确冲突才判差异。",
+      "每条事实应尽量保留从事实标识到目标内容的连续原文，引用不足或有歧义时待复核。"
+    ],
+    "review_conditions": [
+      "双方无可对应事实、口径不明或引用不足时待复核。",
+      "原文语义相同判一致，明确冲突才判差异。",
+      "不得把整节当作一条事实，同一事实不得重复记录。",
+      "其他资产、转股期可转债及流通受限由各自有标题的子章节核对，不在本规则重复。",
+      "证据引用不足或事实键无法唯一对齐时待复核。"
+    ]
+  }
+}

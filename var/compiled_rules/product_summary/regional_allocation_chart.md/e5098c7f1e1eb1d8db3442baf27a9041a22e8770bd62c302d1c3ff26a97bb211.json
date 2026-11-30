@@ -1,0 +1,148 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "regional_allocation_chart.md",
+    "stable_rule_id": "regional_allocation_chart"
+  },
+  "source_sha256": "e5098c7f1e1eb1d8db3442baf27a9041a22e8770bd62c302d1c3ff26a97bb211",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "gpt-6.1-sol",
+  "compiled_at": "2026-11-16T10:10:37+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "regional_allocation_chart",
+    "rule_scope": "product_summary",
+    "display_title": "区域配置图表",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "查找产品资料概要实际披露的区域配置图表，提取数据截止日期、国家或地区名称、对应占比及比例口径，并查找定期报告中对应报告期末的完整境外投资区域分布表。",
+      "preferred_sections": [
+        "(二) 投资组合资产配置图表/区域配置图表",
+        "区域配置图表",
+        "二、基金投资与净值表现",
+        "各个国家（地区）证券市场的股票及存托凭证投资分布",
+        "期末在各个国家（地区）证券市场的权益投资分布"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "(二) 投资组合资产配置图表/区域配置图表",
+          "区域配置图表",
+          "二、基金投资与净值表现",
+          "相关图表及图片识别转换后的 Markdown 数据表"
+        ],
+        "periodic_report": [
+          "5.2 报告期末在各个国家（地区）证券市场的股票及存托凭证投资分布",
+          "8.2 期末在各个国家（地区）证券市场的权益投资分布",
+          "各个国家（地区）证券市场的股票及存托凭证投资分布",
+          "结合完整表头识别章节编号或标题不同的同类投资分布表"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按原文国家或地区名称一一对齐，使用可追溯至原文名称的稳定 row_key 标识行。不得自行推断国家或地区名称之间的等价关系。忽略定期报告中金额与占比均为“-”的空项。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "row_key": [
+          "国家（地区）",
+          "国家或地区",
+          "国家（地区）名称",
+          "国家（地区）证券市场"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "both_documents",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "独立核对区域配置图表的数据截止日期、国家或地区项目及其对应占比。占比须在双方比例口径确认一致后比较，不以文档级基金名称或基金代码预检差异阻断本指标。",
+      "scope_conditions": [
+        "仅适用于产品资料概要正文实际披露区域配置图表的情形；经原文确认只有合并小节标题而正文未披露区域配置图表时，判定为不适用。",
+        "唯一主参考来源为季度报告或年度报告，不使用招募说明书或其他文件补充比较。",
+        "定期报告报告期末必须与目标区域配置图表的数据截止日期一致；先完成该日期事实比较，再进行国家或地区占比比较。",
+        "目标图表数据截止日期及比例口径属于本模块事实，应保留在 module.scope；定期报告报告期末读取 document.metadata.period_end。日期比较值须分别由这两处事实提供，不得以报告送出日或概要编制日替代。",
+        "比例口径可以是占基金资产净值比例或占股票及存托凭证投资比例，须依据完整表头和图表注释确认双方使用同一口径。",
+        "比较范围包括双方实际披露的国家或地区项目；定期报告中金额与占比均为“-”的空项不参与对齐。",
+        "百分号仅作为显示单位处理，例如“98.25%”与以百分数为单位的“98.25”视为相同数值。",
+        "因四舍五入产生的0.01个百分点尾差须结合原文注释处理，不设置无条件数值容差，不单独据此判为差异。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "data_cutoff_date",
+          "label": "区域配置图表数据截止日期与定期报告报告期末",
+          "operation": "date",
+          "required": true,
+          "source_headers": [
+            "数据截止日期",
+            "截至",
+            "报告期末",
+            "期末"
+          ]
+        },
+        {
+          "field": "percentage",
+          "label": "国家或地区对应占比（%）",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例（%）",
+            "占基金资产净值比例",
+            "占股票及存托凭证投资比例（%）",
+            "占股票及存托凭证投资比例"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留目标区域配置图表、标题、数据截止日期、国家或地区标签、占比、比例口径及相关注释的原文引用与位置。",
+      "目标为图片时，保留图片来源位置、识别结果及可核验的标签与数值对应关系；识别失败不能表述为已确认未披露。",
+      "保留目标 document.metadata.compiled_date、参考 document.metadata.sent_date 和参考 document.metadata.period_end 各自对应的原文证据，分别记录不同日期概念。",
+      "保留定期报告完整区域分布表的表头、全部相关行、续表及注释，以支持口径确认和缺失项目判断。",
+      "每行保留稳定 row_key、原文 label、对应占比单元格及引用；金额仅用于确认金额与占比均为“-”的空项，不作为比较字段。",
+      "保留 module.scope 中目标图表数据截止日期和双方比例口径的原文证据；percentage 表示已确认口径下的百分数值，不将占股票及存托凭证投资比例标记为 nav_ratio。",
+      "涉及0.01个百分点尾差时，保留双方原始数值及用于说明四舍五入影响的原文注释。",
+      "判定不适用须有正文未披露区域配置图表的核验依据，不能仅凭基金类型、合并标题、检索失败或文件名推断。",
+      "区分已确认披露、已确认未披露、未找到候选、证据未核实和不适用；待复核结论须说明缺少的具体证据。"
+    ],
+    "review_conditions": [
+      "目标是否实际披露区域配置图表无法确认时，保留待复核；不得将图片识别失败或未找到候选直接判为不适用。",
+      "图表图片未成功识别，或国家或地区标签与数值对应关系不清、数值缺失或模糊时，保留待复核并说明缺少的证据。",
+      "双方比例口径无法从表头及注释确认一致，或已确认采用不同分母且没有可直接比较的同口径披露时，保留待复核。",
+      "定期报告未检索到完整的国家或地区证券市场投资分布表，或续表、表头、注释缺失影响完整性判断时，保留待复核。",
+      "金额与占比并非同时为“-”的异常行不得直接按空项忽略；若不能确认其实际占比，保留待复核。",
+      "0.01个百分点尾差是否由四舍五入导致须结合原文注释判断；解释证据不足时保留待复核，不单独据此判为差异。",
+      "本指标对应原文明确指向冲突的不同基金主体时，仅将本指标保留待复核；不得依据文档级名称、括号份额后缀、整体代码预检差异或文件名阻断本指标。"
+    ]
+  }
+}

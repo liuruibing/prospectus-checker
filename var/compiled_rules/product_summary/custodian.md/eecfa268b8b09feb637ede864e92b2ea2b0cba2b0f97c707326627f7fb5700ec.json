@@ -1,0 +1,134 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "custodian.md",
+    "stable_rule_id": "custodian"
+  },
+  "source_sha256": "eecfa268b8b09feb637ede864e92b2ea2b0cba2b0f97c707326627f7fb5700ec",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:38:25+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "custodian",
+    "rule_scope": "product_summary",
+    "display_title": "基金托管人",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "产品资料概要中的基金托管人名称",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "产品说明"
+        ],
+        "prospectus": [
+          "基金托管人基本情况",
+          "基金托管人概况",
+          "基金托管人"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [
+            {
+              "fact": "primary.status",
+              "operator": "equals",
+              "value": "CONFIRMED_ABSENT"
+            }
+          ],
+          "when_any": [],
+          "candidate_review_when_any": []
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "单一事实指标，无逐行身份匹配",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对基金托管人名称，确认法律主体相同",
+      "scope_conditions": [
+        "比较同一基金的产品资料概要披露与适用参考来源披露。",
+        "允许不改变业务含义的措辞差异，但不得仅凭相同词语或主基金身份推断一致。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "custodian_name",
+          "label": "基金托管人名称",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要中基金托管人名称的原文证据及所在章节、上下文定位。",
+      "定期报告中基金托管人名称的原文证据及所在章节、上下文定位。",
+      "如使用招募说明书补充，需提供其基金托管人名称原文证据、章节定位以及适用于同一基金的确认依据。",
+      "定期报告送出日期、招募说明书版本日期和产品资料概要编制日期、送出日期的来源证据，用于判断来源时点适用性。",
+      "定期报告对应章节已完整检索并明确确认未披露基金托管人的检索记录，仅在拟使用招募说明书补充时提供。"
+    ],
+    "review_conditions": [
+      "招募说明书补充时须确认其适用于同一基金。",
+      "基金托管人名称须确认法律主体相同，允许不改变业务含义的措辞差异；不得仅凭相同词语或主基金身份推断一致。",
+      "基金身份、指标对象、适用份额或期间无法对应时，保留待复核并说明缺少的证据。",
+      "原文证据不能核实，或规则中列出的限制条件无法确认时，保留待复核并说明缺少的证据。"
+    ]
+  }
+}

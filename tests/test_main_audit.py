@@ -585,3 +585,135 @@ def test_investment_submit_and_rerun_preserve_historical_reports(tmp_path, monke
     rerun_resp = client.post("/api/jobs/cmp_job_1/rerun")
     assert rerun_resp.status_code == 202
     assert calls[1]["historicals"] == ["2024年报.pdf"]
+
+
+def test_task_audit_store_caches_job_summaries_and_updates_on_mutations(tmp_path, monkeypatch):
+    store = TaskAuditStore(tmp_path / "tasks")
+    store.create_task("task_alpha_1", {
+        "job_id": "task_alpha_1",
+        "run_id": "task_alpha_1",
+        "status": "running",
+        "stage": "extracting",
+        "created_at": "2026-11-27T01:00:00+00:00",
+    }, {}, {})
+    store.create_task("task_beta_2", {
+        "job_id": "task_beta_2",
+        "run_id": "task_beta_2",
+        "status": "completed",
+        "stage": "completed",
+        "created_at": "2026-11-27T02:00:00+00:00",
+    }, {}, {})
+
+    first = store.job_summaries()
+    assert [item["job_id"] for item in first] == ["task_beta_2", "task_alpha_1"]
+
+    def fail_on_disk_rescan(*args, **kwargs):
+        raise AssertionError("cached job_summaries() should not re-read disk")
+
+    monkeypatch.setattr(store.root.__class__, "glob", fail_on_disk_rescan)
+    second = store.job_summaries()
+    assert [item["job_id"] for item in second] == ["task_beta_2", "task_alpha_1"]
+    monkeypatch.undo()
+
+    updated = store.load_job("task_alpha_1")
+    updated["status"] = "completed"
+    updated["stage"] = "completed"
+    store.save_job("task_alpha_1", updated)
+    after_save = {item["job_id"]: item for item in store.job_summaries()}
+    assert after_save["task_alpha_1"]["status"] == "completed"
+
+    assert store.delete_task("task_beta_2") is True
+    assert [item["job_id"] for item in store.job_summaries()] == ["task_alpha_1"]
+    assert [item["job_id"] for item in store.recent_jobs(1)] == ["task_alpha_1"]
+
+
+def test_api_jobs_uses_summaries_and_enables_gzip_for_large_job_detail(tmp_path, monkeypatch):
+    store = TaskAuditStore(tmp_path / "tasks")
+    task_id = "gzip_summary_task_1"
+    job = {
+        "job_id": task_id,
+        "run_id": task_id,
+        "status": "completed",
+        "stage": "completed",
+        "created_at": "2026-11-27T03:00:00+00:00",
+        "result": {
+            "documents": {
+                "prospectus": {
+                    "filename": "招书.pdf",
+                    "document_info": {"fund_name": "测试混合基金", "fund_code": "000001"},
+                },
+            },
+            "status": "存在差异",
+            "difference_count": 2,
+            "notes": ["测试内容" * 400],
+        },
+    }
+    store.create_task(task_id, job, {}, {})
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    monkeypatch.setattr(main, "JOBS", {})
+
+    def forbid_full_job_load(*args, **kwargs):
+        raise AssertionError("/api/jobs should not call load_job or recent_jobs")
+
+    monkeypatch.setattr(store, "load_job", forbid_full_job_load)
+    monkeypatch.setattr(store, "recent_jobs", forbid_full_job_load)
+
+    client = TestClient(main.app)
+    jobs_resp = client.get("/api/jobs")
+    assert jobs_resp.status_code == 200
+    jobs = jobs_resp.json()["jobs"]
+    assert len(jobs) == 1
+    assert jobs[0]["job_id"] == task_id
+    assert jobs[0]["fund_name"] == "测试混合基金"
+    assert jobs[0]["trace_url"] == f"/api/jobs/{task_id}/trace"
+
+    monkeypatch.undo()
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    monkeypatch.setattr(main, "JOBS", {})
+    detail_resp = client.get(f"/api/jobs/{task_id}", headers={"Accept-Encoding": "gzip"})
+    assert detail_resp.status_code == 200
+    assert detail_resp.headers.get("content-encoding") == "gzip"
+    assert detail_resp.json()["fund_name"] == "测试混合基金"
+    assert detail_resp.json()["result"]["status"] == "存在差异"
+
+
+def test_process_job_evicts_completed_job_from_memory_while_preserving_store_read(tmp_path, monkeypatch):
+    import asyncio
+    from app.runtime import WorkflowContext
+
+    store = TaskAuditStore(tmp_path / "tasks")
+    task_id = "evict_mem_task_1"
+    job = {
+        "job_id": task_id,
+        "run_id": task_id,
+        "workflow_id": "product-summary-verification",
+        "status": "queued",
+        "stage": "queued",
+        "created_at": "2026-11-27T04:00:00+00:00",
+        "steps": {"preflight": "queued"},
+        "result": None,
+    }
+    store.create_task(task_id, job, {}, {})
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    jobs_map = OrderedDict([(task_id, job)])
+    monkeypatch.setattr(main, "JOBS", jobs_map)
+
+    async def fake_run_comparison(workflow_id, context, progress_cb):
+        return {
+            "documents": {"product_summary": {"filename": "a.pdf", "document_info": {"fund_name": "内存回收测试基金"}}},
+            "status": "一致",
+            "difference_count": 0,
+            "unresolved_count": 0,
+            "not_checked_count": 0,
+        }
+
+    monkeypatch.setattr(main, "_run_comparison", fake_run_comparison)
+    ctx = WorkflowContext(input_val={"documents": {"product_summary": {"content": b"%PDF-1.4"}}}, provider=main.provider, run_id=task_id)
+    asyncio.run(main._process_job(task_id, "product-summary-verification", ctx))
+
+    assert task_id not in jobs_map
+    assert ctx.input_val == {}
+    client = TestClient(main.app)
+    resp = client.get(f"/api/jobs/{task_id}")
+    assert resp.status_code == 200
+    assert resp.json()["fund_name"] == "内存回收测试基金"

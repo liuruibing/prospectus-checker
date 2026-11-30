@@ -1,0 +1,129 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "stock_index_futures_股指期货投资.md",
+    "stable_rule_id": "investment.stock_index_futures"
+  },
+  "source_sha256": "bf371e858878a6f2b881d689a5beb4bb63df5304d3456dbb35292287c19e29de",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:24:49+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.stock_index_futures",
+    "rule_scope": "investment",
+    "display_title": "股指期货投资",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "在招募说明书的投资组合报告正文中定位股指期货交易情况说明、股指期货持仓和损益明细、股指期货的投资政策/投资政策等事实，并与定期报告同期末对应披露事实核对。",
+      "preferred_sections": [
+        "股指期货交易情况说明",
+        "股指期货持仓和损益明细",
+        "股指期货的投资政策",
+        "股指期货投资政策"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "股指期货交易情况说明",
+          "股指期货持仓和损益明细",
+          "股指期货的投资政策",
+          "股指期货投资政策"
+        ],
+        "periodic_report": [
+          "股指期货交易情况说明",
+          "股指期货持仓和损益明细",
+          "股指期货的投资政策",
+          "股指期货投资政策"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按事项、主体及必要范围生成稳定事实键 row_key 对齐参与限制、投资政策、持仓和损益等披露事实；原文行名及引用仅用于定位，不替代事实键；不同主体、结论口径、期间、范围、计量字段分别记录。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "同一稳定事实键下按双方原文语义比较一条披露事实；同页重复的相同参与限制只保留一条，参与限制、投资政策、持仓和损益按同类事实分开核对，不按子节编号机械匹配。",
+      "scope_conditions": [
+        "只核对双方共同披露、可以唯一对齐且有确切原文定位的事实。",
+        "不把“不参与交易”当作仅当期无持仓；它是参与限制事实。"
+      ],
+      "context_checks": [
+        {
+          "label": "投资组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条披露事实保留页码和可定位的完整连续原文；字段值原样引用可以证明事实的完整连续原文，不生成转述作为引用。",
+      "引用可带紧邻的小标题或主体文字，以区分同页重复的原句；不得把整节当作一条事实。",
+      "参与限制、投资政策、持仓和损益的稳定事实键必须返回；原文行名及引用仅用于定位，不能替代事实键。",
+      "章节内容保留跨页正文、表格、列表、表注和子标题，并与 PDF 原文和物理页坐标建立可追溯关系；续页证据按公共规则确认。"
+    ],
+    "review_conditions": [
+      "双方投资范围/口径须确认一致；若指数投资、积极投资等适用范围无法确认或口径不明，待复核。",
+      "双方无可对应事实、事实键无法唯一对齐或原文引用不足时待复核。",
+      "同一参与限制在多个子节重复时只保留一条；若无法确认重复关系，待复核。",
+      "持仓和损益中不同主体、期间、范围或计量字段须分别记录；若无法区分，待复核。",
+      "明确缺少模块或业务事实时记录对应情况；单侧事实不报缺失差异，不得把不确定性写成差异。"
+    ]
+  }
+}

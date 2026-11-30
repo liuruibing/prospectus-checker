@@ -1,0 +1,116 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "manager_start_dates.md",
+    "stable_rule_id": "manager_start_dates"
+  },
+  "source_sha256": "881cf2dfc442da304e6547b16e7e09090086f1604f9b85efcbb35eb83d887bc7",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:40:58+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "manager_start_dates",
+    "rule_scope": "product_summary",
+    "display_title": "开始担任本基金经理的日期",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "在产品资料概要中查找各基金经理开始担任本基金经理的日期，并按人员逐人对应定期报告相关简介中的任职起始日期。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金经理（或基金经理小组）及基金经理助理的简介",
+          "基金经理（或基金经理小组）简介",
+          "基金经理及其助理简介",
+          "基金经理明细",
+          "基金经理简介",
+          "基金管理人及基金经理情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按基金经理人员身份逐人对应，比较其开始担任本基金经理的任职起始日期。",
+      "identity_fields": [
+        "manager_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "manager_name": [
+          "基金经理姓名",
+          "姓名",
+          "基金经理"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按同一基金经理人员、同一基金和同一次任职对应比较开始担任本基金经理的日期。",
+      "scope_conditions": [
+        "按基金经理人员逐人对应比较任职起始日期；同一人员、同一基金、同一次任职方可确认一致"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "manager_start_date",
+          "label": "开始担任本基金经理的日期",
+          "operation": "date",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要相关章节中每位基金经理姓名及开始担任本基金经理日期的原文证据。",
+      "适用定期报告相关简介中同一基金经理姓名及任职起始日期的原文证据。",
+      "定期报告送出日期与产品资料概要编制日期的原文或元数据证据。",
+      "人员身份对应关系、同一基金及同一次任职的判断证据。"
+    ],
+    "review_conditions": [
+      "两侧人员身份须能明确对应为同一基金经理；若存在同名、人员身份不能对应、重新聘任或多次任职，应保留待复核。",
+      "所比较日期须是担任本基金经理的任职起始日，不得以加入管理人日期、担任其他基金经理日期或报告期起始日替代。",
+      "定期报告相关简介章节名称可能因产品和报告版本变化，应结合完整标题及上下文查找；不得仅凭页码或单个关键词认定已披露。",
+      "目标披露的基金经理在定期报告中未找到时，须确认定期报告相关简介已完整检索后方可判定缺失；检索或模型失败不代表未披露。",
+      "任职起始日为历史事件，不要求报告期末等于概要编制日，但两侧须对应同一次任职。",
+      "若原文证据不能核实日期或来源内容明确冲突，保留待复核。"
+    ]
+  }
+}

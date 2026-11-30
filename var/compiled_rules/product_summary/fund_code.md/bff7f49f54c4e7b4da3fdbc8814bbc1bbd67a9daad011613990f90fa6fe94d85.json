@@ -1,0 +1,133 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "fund_code.md",
+    "stable_rule_id": "fund_code"
+  },
+  "source_sha256": "bff7f49f54c4e7b4da3fdbc8814bbc1bbd67a9daad011613990f90fa6fe94d85",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:39:33+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "fund_code",
+    "rule_scope": "product_summary",
+    "display_title": "基金代码",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要实际披露的基金代码，并区分基金主代码、下属份额代码、A/B份额及前端/后端交易代码。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "产品说明"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按产品资料概要实际披露的基金代码角色逐项识别基金代码，包括基金主/通用代码、下属基金代码、A/B份额代码及前端/后端交易代码。",
+      "identity_fields": [
+        "code_role"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "share_class",
+        "trading_direction"
+      ],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "share_class",
+        "trading_direction"
+      ],
+      "identity_headers": {
+        "code_role": [
+          "代码类型",
+          "基金代码类型",
+          "份额类别",
+          "交易代码类型"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按基金代码角色逐项比较产品资料概要披露的代码值与定期报告对应代码值，允许通用标签差异但要求同一基金、同一目标份额且无角色冲突。",
+      "scope_conditions": [
+        "待核对范围为产品资料概要实际列出的份额与代码角色；不要求概要重复定期报告中与目标无关的其他份额代码。",
+        "同一基金、同一目标份额范围明确时，概要仅披露一个通用基金代码，定期报告的主代码或相应交易代码与其相同且无份额或前后端角色冲突，可确认一致。",
+        "当概要同时披露基金主/通用代码、前端/后端交易代码及下属基金代码时，需检查主代码及前后端交易代码对应一致，且下属基金代码等于已确认主代码或对应前端/后端交易代码，并且不存在未覆盖的独立其他份额代码或数值/前后端角色冲突。",
+        "主基金身份关联只能说明代码属于同一基金，不能证明不同份额类别代码相等。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "fund_code",
+          "label": "基金代码",
+          "operation": "identifier",
+          "required": true,
+          "source_headers": [
+            "基金代码",
+            "基金主代码",
+            "下属基金代码",
+            "交易代码",
+            "前端交易代码",
+            "后端交易代码",
+            "A类份额代码",
+            "B类份额代码",
+            "C类份额代码"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "提供产品资料概要中基金代码所在章节/表格的原文，包含所有实际列出的代码角色（基金主/通用代码、下属基金代码、A/B份额代码、前端/后端交易代码）及对应代码值。",
+      "提供定期报告中基金基本情况等相关章节/表格的原文，包含主代码、交易代码、下属基金代码及份额/前后端角色对应关系。",
+      "提供产品资料概要编制日期与定期报告送出日期，用于来源时点适用性判断。",
+      "提供章节完整标题及上下文，以确认未以页码或单个关键词误判披露。"
+    ],
+    "review_conditions": [
+      "若概要同时披露多项代码角色，需确认主代码及前端/后端交易代码逐项对应一致，且下属基金代码等于已确认的基金主代码或对应前端/后端交易代码，并且不存在未覆盖的独立其他份额代码、数值冲突或前后端角色冲突，才可认定整组基金代码一致。",
+      "若概要列出独立份额或前端/后端代码而定期报告确实未披露对应数值，已对应角色可确认，但未披露的独立代码标记待确认，整组不得判为完全一致；不得以共同主代码代替，也不得用其他份额相近代码补齐。",
+      "通用标签差异不因定期报告使用“基金主代码”或“交易代码”而自动视为不同业务字段；须在确认同一基金、同一目标份额及无角色冲突后按代码值比较。",
+      "若基金身份、指标对象、适用份额或期间无法对应，或原文证据不能核实，保留待复核并说明缺少证据。",
+      "若以产品资料概要送出日期作为来源时点替代基准，定期报告送出日不得晚于该送出日期，并需结合原文确认该替代基准适用。"
+    ]
+  }
+}

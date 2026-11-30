@@ -1,0 +1,175 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-49",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "industry_stock_portfolio_行业分类股票投资组合.md",
+    "stable_rule_id": "investment.industry_stock_portfolio"
+  },
+  "source_sha256": "2752ec2276e6ab49b06ec2219c8aa4fef35982d4e6b7059088d3e85d1d2eb9da",
+  "public_rules_sha256": "8651d0cdfdbfb784500477f6d9cc41fbdf04999c0bfb19d780d07765e070ac2b",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-11T05:42:48+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.industry_stock_portfolio",
+    "rule_scope": "investment",
+    "display_title": "报告期末按行业分类的股票投资组合",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "招募说明书实际披露的报告期末行业分类股票投资内容；境内股票与港股通投资股票分开识别，指数投资、积极投资等子表分别保留。",
+      "preferred_sections": [
+        "按行业分类",
+        "境内股票投资组合",
+        "港股通投资股票投资组合"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "报告期末按行业分类的股票投资内容，包括境内股票、港股通及实际披露的子表"
+        ],
+        "periodic_report": [
+          "报告期末按行业分类的股票投资内容，包括境内股票、港股通及实际披露的子表"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按市场范围、投资范围和行业代码对应逻辑行；缺少行业代码时，仅在行业名称能够唯一对应时作为候选并保留人工确认。行序不作为身份。合计按原文作为普通数据行独立匹配。",
+      "identity_fields": [
+        "industry_code",
+        "industry_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "required_scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "industry_name"
+      ],
+      "identity_headers": {
+        "industry_code": [
+          "代码",
+          "行业代码"
+        ],
+        "industry_name": [
+          "行业类别",
+          "行业名称",
+          "行业"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "在市场范围和投资范围一致的条件下，按行业代码对应逻辑行；无行业代码时，行业名称仅可作为唯一对应候选，须人工确认。",
+      "scope_conditions": [
+        "境内股票与港股通投资股票分开比较；不得合并同一报告总标题下的不同市场表格。",
+        "指数投资、积极投资等投资子类分别保留和比较。",
+        "每行双方均须有标题、表头或正文上下文证据确认市场范围和投资范围；任一侧范围未知时该行待复核，不得视为同范围。",
+        "表格续页仅可沿用已确认的表级范围；页码相邻本身不足以确认属于同表。",
+        "核对金额单位及比例分母；比例分母须确认是基金资产净值，不得与基金总资产混淆。",
+        "合计作为表格普通数据行，按原文独立比较，不以计算值替代。",
+        "明确未持有按原文披露状态保留，并分别记录境内、港股通范围；不得因没有数据行而视为抽取失败或自动判一致。",
+        "参考报告额外披露的内容不单独构成招募说明书差异。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告披露日期不晚于招募说明书披露日期",
+          "target_path": "document.document_info.disclosure_date",
+          "reference_path": "document.document_info.disclosure_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        },
+        {
+          "label": "双方报告期末相距不超过183天",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "within_days",
+          "required": true,
+          "max_days": 183
+        },
+        {
+          "label": "双方报告期末一致性提示",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": false,
+          "on_mismatch": "warn"
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例(%)"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留 PDF 原文及物理页坐标的可追溯证据，覆盖完整表格、表头、续页、合计、表注及明确未持有说明。",
+      "行身份与目标单元格的引用应尽量覆盖连续原文；续页单元格坐标取自续页原文。",
+      "表格行、字段、原文值和引用候选须由 PDF 文本、表格结构或 OCR 验证，不得生成未经验证的坐标、单元格索引或原文。",
+      "行业名称换行时，将代码、完整名称、公允价值和比例关联到同一逻辑表格行的对应单元格。",
+      "金额按准确十进制值及已确认单位换算比较；比例保留原始值并确认分母。",
+      "明确未持有的原文披露须分别关联境内或港股通范围。"
+    ],
+    "review_conditions": [
+      "基金身份事实冲突、没有任何可比身份事实，或基金名称无法唯一确认时待复核。",
+      "行业身份无法确认，或缺少行业代码且行业名称不能唯一对应时待复核并保留人工确认。",
+      "市场范围或投资范围无法确认、续表归属或列映射不唯一时待复核。",
+      "金额单位、比例分母或原文证据定位不明确时待复核；不得据此判缺失或差异。"
+    ]
+  }
+}

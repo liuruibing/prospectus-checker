@@ -1,0 +1,127 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "regional_allocation_chart.md",
+    "stable_rule_id": "regional_allocation_chart"
+  },
+  "source_sha256": "dcf7024aaf9643d6e23343c50cc7a67086b3944f7893a0e279ae6ce846966705",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:07:25+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "regional_allocation_chart",
+    "rule_scope": "product_summary",
+    "display_title": "区域配置图表",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要“(二) 投资组合资产配置图表/区域配置图表”中区域配置图表披露的境外投资区域配置结构，包括数据截止日期、各国家（地区）名称及投资占比（%）。",
+      "preferred_sections": [
+        "(二) 投资组合资产配置图表/区域配置图表",
+        "区域配置图表",
+        "二、基金投资与净值表现"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "(二) 投资组合资产配置图表/区域配置图表",
+          "区域配置图表",
+          "二、基金投资与净值表现"
+        ],
+        "periodic_report": [
+          "5.2 报告期末在各个国家（地区）证券市场的股票及存托凭证投资分布",
+          "8.2 期末在各个国家（地区）证券市场的权益投资分布",
+          "各个国家（地区）证券市场的股票及存托凭证投资分布"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按国家（地区）名称逐项对齐目标区域配置图表与定期报告国家（地区）投资分布表，例如美国、中国香港、英国等；忽略定期报告中“合计”行及金额与占比均为“-”的空项。",
+      "identity_fields": [
+        "region_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "region_name": [
+          "国家（地区）",
+          "国家/地区",
+          "国家或地区",
+          "地区"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按国家（地区）名称对齐目标图表与定期报告投资分布表，比较各国家（地区）对应的投资占比（%）。",
+      "scope_conditions": [
+        "仅核对产品资料概要中实际披露的“区域配置图表”；若仅有“(二) 投资组合资产配置图表/区域配置图表”合并小节标题但正文未披露该图表，判定不适用。",
+        "按国家（地区）名称一一对齐，忽略定期报告中“合计”行及金额与占比均为“-”的空项。",
+        "不要求概要图表自身标注分母口径文字；若定期报告存在多种占比列，按与概要数值匹配的比例列对齐。",
+        "因四舍五入导致的 0.01% 尾差结合原文注释处理，不单独判为差异。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于产品资料概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          },
+          {
+            "label": "区域配置图表数据截止日期与定期报告期末日期一致",
+            "target_path": "module.scope.data_cutoff_date",
+            "reference_path": "document.metadata.period_end",
+            "operation": "equals",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "nav_ratio",
+          "label": "国家（地区）投资占比（%）",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例（%）",
+            "占基金资产净值比例",
+            "投资占比（%）",
+            "占比（%）"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要区域配置图表原文或图片识别 Markdown：数据截止日期、各国家（地区）名称及其投资占比（%）。",
+      "定期报告“5.2 报告期末在各个国家（地区）证券市场的股票及存托凭证投资分布”或“8.2 期末在各个国家（地区）证券市场的权益投资分布”等完整表格：报告期末、国家（地区）行、对应占比列。",
+      "定期报告送出日期及产品资料概要编制日期，用于确认来源在目标时点可用。",
+      "定期报告占比列口径及原文注释，用于处理多占比列匹配和 0.01% 尾差。",
+      "产品资料概要是否实际披露区域配置图表的正文证据，用于判断不适用。"
+    ],
+    "review_conditions": [
+      "产品资料概要披露区域配置图表，但图表图片未成功识别、国家（地区）名称或占比数值缺失模糊时，保留待复核并说明缺少的证据。",
+      "定期报告中未检索到完整的“在各个国家（地区）证券市场的股票及存托凭证投资分布”表格时，保留待复核并说明缺少的证据。",
+      "若产品资料概要仅有“(二) 投资组合资产配置图表/区域配置图表”合并小节标题但正文未披露区域配置图表，本指标判定为不适用。"
+    ]
+  }
+}

@@ -1,0 +1,146 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "bond_portfolio_债券投资组合.md",
+    "stable_rule_id": "investment.bond_portfolio"
+  },
+  "source_sha256": "d00ebbeffc2187345b10c38c617c997c79db1ddd2d8f9158d67b249088969a3e",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-19T23:36:31+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.bond_portfolio",
+    "rule_scope": "investment",
+    "display_title": "报告期末债券投资组合",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "招募说明书投资组合报告中的债券分类组合表，按原文债券类别及父子层级定位并保留标题、表头、续页、合计、表注和单位说明。",
+      "preferred_sections": [
+        "投资组合报告",
+        "债券投资组合"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "债券投资组合"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "债券投资组合"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按原文债券类别名称及父子层级匹配；类别名称经空白和全半角归一化后相同，且各表内唯一、分类维度和父子层级相符时视为同一行。不得按行号、排序或金额匹配，子项和合计各自保留，不同分类维度不能互相对应。",
+      "identity_fields": [
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "classification_dimension"
+      ],
+      "required_scope_fields": [
+        "classification_dimension"
+      ],
+      "hierarchy_fields": [
+        "parent_key"
+      ],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "仅比较招募说明书已披露的债券分类项目；双方同一行须分类名称归一化后相同且各表内唯一，并保持相同分类维度、适用范围和父子层级。",
+      "scope_conditions": [
+        "先根据标题、表头和段落确认表格采用的分类维度，只有分类维度相同、统计范围可比的表格才逐项比较。",
+        "仅以招募说明书的披露项目为核对总体；定期报告分类表可以是招募说明书的超集，参考侧独有行不进入逐行差异结果。",
+        "同一行须在双方原文中具有可确认的分类维度、分类名称、父子关系和可定位原文证据后方可比较。",
+        "金额单位与比例分母须确认一致；金额、比例分别比较。",
+        "双方报告期末完全一致后方可逐行比较。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例（%）"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "每项比较保留双方的原始分类名称、字段原文、页码和 PDF 单元格证据。",
+      "跨页续表按完整逻辑表理解，但每页单元格坐标使用各页实际位置。",
+      "保留标题、表头、父子行、续页、合计、表注和单位说明，以支持分类维度和范围判断。",
+      "分类维度、父子关系、单位、比例分母或任一侧证据不能确认时，保留待复核，不推断为一致或差异。"
+    ],
+    "review_conditions": [
+      "根据标题、表头和段落确认分类维度；分类维度缺失或不明确时，相关行待复核。",
+      "原文分类名称或父子层级出现歧义，或同名类别在表内不唯一时待复核。",
+      "两侧同名类别若所属分类维度或父项不同，不能直接视为同一行，相关行待复核。",
+      "金额单位或比例分母不能确认，或不能区分基金总资产与基金资产净值时待复核，不推断一致或差异。",
+      "跨页续表表头未重复且相邻页候选不唯一、列数或版面结构不吻合时，不能确认属于同一逻辑表，待复核。",
+      "明确未持有、横线、零值、空白和未能识别须区分；不得仅凭空白、横线或未提取推断为未持有或一致。",
+      "参考报告未披露对应项目时，仅在参考表结构完整且范围覆盖可确认后记录缺少依据；抽取不完整、续表不明或范围不能确认时待复核。"
+    ]
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-52",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "bond_portfolio_债券投资组合.md",
+    "stable_rule_id": "investment.bond_portfolio"
+  },
+  "source_sha256": "0d0e5585fa2927cab6b3f21edffd581b5af51ee10afc84ebab886883260b52b1",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-19T17:21:21+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.bond_portfolio",
+    "rule_scope": "investment",
+    "display_title": "报告期末债券投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "债券投资组合",
+    "search_intent": {
+      "target_description": "在招募说明书和定期报告的投资组合报告中查找完整的债券分类组合表，按债券类别及父子层级核对公允价值与占基金资产净值比例。",
+      "preferred_sections": [
+        "投资组合报告",
+        "债券投资组合"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "债券投资组合"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "债券投资组合"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按原文中的债券类别及其父子层级匹配，不按行号、排序或金额匹配；保留分类名称、分类维度和适用范围；不同分类维度不能互相对应，同名类别若所属维度或父项不同不能直接视为同一行。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [
+        "parent_key"
+      ],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "先确认基金身份与报告期末可比，再按同一分类维度和父子层级逐行比较公允价值及占基金资产净值比例。",
+      "scope_conditions": [
+        "仅比较双方同一行实际披露且有可定位原文的字段；定期报告披露更多类别或明细时不扩大招募说明书核对范围。",
+        "分类维度不同或统计范围不可比的表格不得逐项比较。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末完全一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值",
+            "公允价值（元）"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例（%）"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每项比较保留双方原始分类名称、字段原文、页码和 PDF 单元格证据。",
+      "跨页续表按完整逻辑表理解，但坐标使用各页实际位置。",
+      "分类维度、父子关系、单位、比例分母或任一侧证据不能确认时，保留待复核，不推断为一致或差异。"
+    ],
+    "review_conditions": [
+      "先根据标题、表头和段落确认该表采用的分类维度，例如债券品种或信用等级；只有分类维度相同、统计范围可比的表格才逐项比较。",
+      "两侧同名债券类别若所属分类维度或父项不同，不能直接视为同一行，应保留待复核。",
+      "确认金额单位和比例分母一致；金额、比例分别比较，不得混淆基金总资产与基金资产净值。",
+      "明确未持有、横线、零值、空白和未能识别是不同状态；明确无持仓时保留原文、期间和分类范围。",
+      "招募说明书的分类表已完整定位但参考报告确实未披露对应项目时，只有参考表结构完整且范围覆盖可确认后才记录缺少依据；抽取不完整、续表不明或范围不能确认时待复核。",
+      "跨页续表须以重复表头确认列语义；没有表头时，只有相邻页续表候选唯一、列数及版面结构吻合且能确认属于同一张表，才沿用前页映射。"
+    ]
+  }
+}

@@ -1,0 +1,130 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "treasury_futures_国债期货投资.md",
+    "stable_rule_id": "investment.treasury_futures"
+  },
+  "source_sha256": "7db37b03b812ca489f5452e017493e21167ff22ed708da1277e17410782e0166",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:25:17+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.treasury_futures",
+    "rule_scope": "investment",
+    "display_title": "国债期货投资",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "核对招募说明书与定期报告中关于国债期货投资的事实披露，包括参与限制、投资政策、持仓、损益与投资评价。",
+      "preferred_sections": [
+        "国债期货交易情况说明",
+        "国债期货持仓和损益明细",
+        "国债期货投资政策",
+        "国债期货投资评价"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "国债期货交易情况说明",
+          "国债期货持仓和损益明细",
+          "国债期货投资政策",
+          "国债期货投资评价"
+        ],
+        "periodic_report": [
+          "国债期货交易情况说明",
+          "国债期货持仓和损益明细",
+          "国债期货投资政策",
+          "国债期货投资评价"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "以由事项、主体及必要范围构成的稳定事实键逐条匹配国债期货相关披露事实；原文行名及引用仅用于定位，不能替代事实键。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "分别核对参与限制、投资政策、持仓、损益与投资评价；实际参与的持仓或损益按合约和字段核对。仅比较双方共同披露、可以唯一对齐且有确切原文定位的事实。",
+      "scope_conditions": [
+        "同基金及投资组合期末一致。",
+        "只核对双方共同披露、可以唯一对齐且有确切原文定位的事实。",
+        "单侧事实不报缺失差异。",
+        "参考来源仅为定期报告。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "text"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条事实保留页码和可定位原文，引用可带紧邻的小标题或主体文字以区分同页重复原句。",
+      "披露事实字段值原样引用可以证明事实的完整连续原文，不生成转述作为引用。",
+      "保留跨页引用、完整段落、表格、列表、表注和子标题，并与 PDF 原文和物理页坐标建立可追溯关系。",
+      "引用尽量覆盖从行标识到目标单元格的连续内容；漏掉中间文本时仍检查唯一对应的原始单元格，关系有歧义时待复核。"
+    ],
+    "review_conditions": [
+      "双方无可对应事实、口径不明或引用不足时待复核。",
+      "事实键须能唯一对齐并由事项、主体及必要范围构成；原文行名及引用仅用于定位。",
+      "对实际参与的持仓或损益按合约和字段分别核对；不同主体、结论口径、期间、范围、计量字段分别记录。",
+      "参与限制、投资政策、持仓、损益与投资评价须分别核对；合同明确不参与作为参与限制事实，多个子节重复同一限制时只记录一次。"
+    ]
+  }
+}

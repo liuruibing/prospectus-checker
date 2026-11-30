@@ -1,0 +1,243 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-45",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "custody_fee.md",
+    "stable_rule_id": "custody_fee"
+  },
+  "source_sha256": "90d75e76a578e77510d4532c601051e739728dd914a0c2b757db609927f66449",
+  "public_rules_sha256": "770ba9ba386ff0956a57f3ae8b399759521105861233806e4aca839a838108c3",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-11T00:36:12+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "custody_fee",
+    "rule_scope": "product_summary",
+    "display_title": "托管费率",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "基金费用",
+    "search_intent": {
+      "target_description": "产品资料概要中本基金托管费的约定年费率百分比。",
+      "preferred_sections": [
+        "投资本基金涉及的费用",
+        "基金运作相关费用"
+      ],
+      "preferred_sections_by_role": {
+        "periodic_report": [
+          "基金托管费",
+          "托管费",
+          "关联方报酬"
+        ],
+        "prospectus": [
+          "基金费用计提方法、计提标准和支付方式",
+          "费用提取与支付比例",
+          "托管费计提和支付的完整条款",
+          "更新说明",
+          "其他应披露事项"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "CONFIRMED_ABSENT"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              },
+              {
+                "fact": "primary.applicability",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ]
+          ],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              },
+              {
+                "fact": "primary.applicability",
+                "operator": "equals",
+                "value": "CONFIRMED"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              },
+              {
+                "fact": "primary.applicability",
+                "operator": "equals",
+                "value": "NOT_REQUIRED"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              },
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "PARTIAL"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              },
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "UNKNOWN"
+              }
+            ],
+            [
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "NOT_FOUND"
+              }
+            ],
+            [
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "UNKNOWN"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "本规则核对单一托管费率事实，以文件原文确认同一基金及相关份额范围；不适用逐行表格身份匹配。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "以双方文件原文中的基金名称、基金代码及份额信息确认同一基金和相关份额范围；共同披露的身份事实须匹配，身份冲突或共同身份依据不足时待复核。",
+      "scope_conditions": [
+        "比较同一基金及相关份额范围的托管费约定年费率百分比；确认费用项目、适用对象、计费口径及适用时点一致。",
+        "定期报告按报告送出日判断时点适用性；招募说明书按版本日期判断时点适用性。",
+        "固定比例或固定费率与按前一日基金资产净值以约定年费率计提可对应同一费率；计算基数和实际费用金额不是本项比较值。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告送出日不晚于概要编制日",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.sent_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        },
+        {
+          "label": "招募说明书版本日期不晚于概要编制日",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.filename_date_interval.start",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {
+        "prospectus": [
+          {
+            "label": "封面仅到月份时，须核验文件名日期以作为版本日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.filename_date_interval.start",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [
+        {
+          "label": "基金身份",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.metadata.fund_name",
+              "reference_path": "document.metadata.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.metadata.fund_code",
+              "reference_path": "document.metadata.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "annual_fee_rate",
+          "label": "托管费约定年费率百分比",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "引用并核验产品资料概要中的托管费年费率原文证据。",
+      "使用定期报告时，引用并核验直接适用于本基金及概要编制时点的托管费年费率证据；报告送出日须可确认。",
+      "使用招募说明书时，引用并核验同一基金合同下明确适用于本基金的现行托管费年费率句子或表格单元，并核验版本日期及适用时点。",
+      "仅在声称定期报告未披露时，须有完整检查相关报告内容及明确未披露的依据；检索不完整、检索失败、候选未命中或引用未核实均不能作为未披露证据。",
+      "检查招募说明书版本日期、更新说明、其他应披露事项及公告目录或事项清单中与托管费调整、基金合同或托管协议修订有关的候选证据。历史公告标题或发布日期本身不证明生效日期。"
+    ],
+    "review_conditions": [
+      "确认来源原文中的费用项目、适用基金、份额范围及计费口径；明确冲突或共同身份依据不足时待复核，不生成字段差异。",
+      "确认招募说明书条款属于同一基金合同，明确适用于本基金，并披露现行托管费约定年费率；只有候选证据核实适用后才能作为补充来源。",
+      "核验招募说明书版本日期。优先采用 PDF 内明确日期；封面仅到月份时，仅当原始文件名以规范年月日日期开头、日期落在封面月份内且与文件内文无冲突，才可用文件名日期作为有效版本日期，并说明证据来自文件名。文件名日期不规范、与内文冲突或不在封面日期范围内时，不得据此断言发布日期。",
+      "确认招募说明书条款在概要编制日适用；条款明确注明未来生效、适用对象不符或存在其他明确相反证据时待复核。被选版本在编制日之前或当日发布且直接载明本基金现行托管费年费率时，不因历史公告目录而待复核，也不要求从历史公告目录重新推导调整内容或生效日。",
+      "两份文件日期相同且精确到日时按同日处理，不推断日内先后；文件名日期条件须先经语义核验，再作为结构化版本日期使用。",
+      "已选来源的费率不一致，或存在对象冲突时，继续核实适用期间；不能仅凭期间不同判定差异。两侧无变更提示、适用对象与费用项目一致且百分比相同时，可确认披露值一致；不要求报告期末等于概要编制日。",
+      "保留定期报告的披露状态与检索覆盖状态区别。报告未提供可直接比较的年费率，或报告搜索结果仍无法确认时，可独立审核招募说明书；候选审核不代表定期报告已确认未披露。"
+    ]
+  }
+}

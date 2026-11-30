@@ -118,7 +118,7 @@ export default {
       workflowTypes: [{ value: "product-summary-verification", label: "产品概要" }, { value: "prospectus-periodic-comparison", label: "招募说明书" }],
       states: [{ value: "queued", label: "排队中" }, { value: "running", label: "核对中" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" }],
       results: [{ value: "MATCH", label: "一致" }, { value: "MISMATCH", label: "存在差异" }, { value: "UNRESOLVED", label: "待人工复核" }],
-      documentRoles: [{ key: "prospectus", icon: "招", label: "招募说明书" }, { key: "periodic_report", icon: "定", label: "定期报告" }, { key: "product_summary", icon: "概", label: "产品概要" }, { key: "annual_report", icon: "年", label: "年度报告" }],
+      documentRoles: [{ key: "prospectus", icon: "招", label: "招募说明书" }, { key: "periodic_report", icon: "定", label: "定期报告" }, { key: "product_summary", icon: "概", label: "产品概要" }, { key: "previous_product_summary", icon: "上", label: "上期概要" }, { key: "annual_report", icon: "年", label: "年度报告" }],
     };
   },
   computed: {
@@ -280,9 +280,15 @@ export default {
       return start + " 至 " + end;
     },
     documentRolesFor(task) {
-      const dynamic = Object.keys(task.document_names || {}).filter((key) => /^historical_report_\d{3}$/.test(key)).sort().map((key, index) => ({ key, icon: "定", label: "历史报告 " + (index + 1) }));
+      const names = task.document_names || {};
+      const historical = Object.keys(names).filter((key) => /^historical_report_\d{3}$/.test(key)).sort().map((key, index) => ({ key, icon: "定", label: "历史报告 " + (index + 1) }));
+      const extraReports = Object.keys(names)
+        .filter((key) => /^summary_report_\d+$/.test(key))
+        .sort((a, b) => Number(a.split("_").pop()) - Number(b.split("_").pop()))
+        .map((key, index) => ({ key, icon: "补", label: "补充报告 " + (index + 1) }));
       return [...this.documentRoles.filter((role) => role.key !== "periodic_report"),
-        ...(dynamic.length ? dynamic : this.documentRoles.filter((role) => role.key === "periodic_report"))];
+        ...(historical.length ? historical : this.documentRoles.filter((role) => role.key === "periodic_report")),
+        ...extraReports];
     },
     workflowLabel(task) { const item = this.workflowTypes.find((t) => t.value === (task.workflow_id || "prospectus-periodic-comparison")); return item ? item.label : "招募说明书"; },
     stateLabel(status) { const item = this.states.find((item) => item.value === status); return item ? item.label : "未知状态"; },

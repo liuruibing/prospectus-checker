@@ -1552,3 +1552,526 @@ def test_empty_disclosures_treat_omitted_scope_and_explicit_all_as_equivalent():
     assert len(pairs) == 1
     assert pairs[0][0]["status"] == "NO_DATA"
     assert pairs[0][1]["status"] == "NO_DATA"
+
+
+def test_compare_semantic_facts_matches_unique_normalized_text_without_llm_call():
+    import asyncio
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    class ForbidProvider:
+        async def generate_text(self, *args, **kwargs):
+            raise AssertionError("LLM should not be called when unique exact match exhausts one side")
+
+    plan = {
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "context_checks": [],
+            "context_checks_by_reference_role": {},
+            "context_check_groups": [],
+            "fields": [{"field": "disclosure_fact", "operation": "semantic", "source_headers": []}],
+        },
+    }
+    prospectus = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "IF2509 1,800"}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "本报告期内，基金投资股指期货的目的是为了提升基金的流动性水平，以及在期货贴\n水时作为现货的替代。"}}}},
+            ],
+        }],
+    }
+    periodic = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "本报告期内，基金投资股指期货的目的是为了提升基金的流动性水平，以及在期货贴水时作\n为现货的替代。"}}}},
+            ],
+        }],
+    }
+    pairs = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=ForbidProvider()),
+        prospectus,
+        periodic,
+        {"execution_plans": {"investment.stock_index_futures": plan}, "rule_texts": {"investment.stock_index_futures": ""}},
+    ))
+    assert pairs == {"investment.stock_index_futures": [(1, 0, "MATCH")]}
+
+
+def test_compare_semantic_facts_retries_once_on_empty_model_results():
+    import asyncio
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    class RetryProvider:
+        def __init__(self):
+            self.calls = 0
+
+        async def generate_text(self, system_prompt, user_prompt):
+            self.calls += 1
+            if self.calls == 1:
+                return '{"results": []}'
+            return '{"results": [{"target_id": 0, "reference_id": 0, "status": "MATCH"}]}'
+
+    plan = {
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "context_checks": [],
+            "context_checks_by_reference_role": {},
+            "context_check_groups": [],
+            "fields": [{"field": "disclosure_fact", "operation": "semantic", "source_headers": []}],
+        },
+    }
+    prospectus = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.restricted_stock_notes",
+            "status": "EXTRACTED",
+            "rows": [{"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "流通受限股票情况说明"}}}}],
+        }],
+    }
+    periodic = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.restricted_stock_notes",
+            "status": "EXTRACTED",
+            "rows": [{"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "本基金期末持有流通受限股票情况"}}}}],
+        }],
+    }
+    provider = RetryProvider()
+    pairs = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=provider),
+        prospectus,
+        periodic,
+        {"execution_plans": {"investment.restricted_stock_notes": plan}, "rule_texts": {"investment.restricted_stock_notes": ""}},
+    ))
+    assert provider.calls == 2
+    assert pairs == {"investment.restricted_stock_notes": [(0, 0, "MATCH")]}
+
+
+def test_compare_semantic_facts_matches_equal_count_duplicates_and_delegates_unequal_counts():
+    import asyncio
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    class CountingProvider:
+        def __init__(self):
+            self.prompts = []
+
+        async def generate_text(self, system_prompt, user_prompt):
+            self.prompts.append(user_prompt)
+            return '{"results": [{"target_id": 0, "reference_id": 0, "status": "MATCH"}]}'
+
+    plan = {
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "context_checks": [],
+            "context_checks_by_reference_role": {},
+            "context_check_groups": [],
+            "fields": [{"field": "disclosure_fact", "operation": "semantic", "source_headers": []}],
+        },
+    }
+    dup_quote = "报告期内基金投资的前十名证券的其他发行主体，没有被监管部门立案调查的情形。"
+    prospectus = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "唯一事实A"}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+            ],
+        }],
+    }
+    periodic_equal = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "唯一事实A"}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+            ],
+        }],
+    }
+    provider = CountingProvider()
+    pairs_equal = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=provider),
+        prospectus,
+        periodic_equal,
+        {"execution_plans": {"investment.portfolio_notes": plan}, "rule_texts": {"investment.portfolio_notes": ""}},
+    ))
+    assert provider.prompts == []
+    assert sorted(pairs_equal["investment.portfolio_notes"]) == [(0, 0, "MATCH"), (1, 1, "MATCH"), (2, 2, "MATCH")]
+
+    # Unequal duplicate counts (2 vs 1) must still delegate to LLM rather than guessing.
+    unequal_left = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+            ],
+        }],
+    }
+    unequal_right = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": dup_quote}}}},
+            ],
+        }],
+    }
+    pairs_unequal = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=provider),
+        unequal_left,
+        unequal_right,
+        {"execution_plans": {"investment.portfolio_notes": plan}, "rule_texts": {"investment.portfolio_notes": ""}},
+    ))
+    assert len(provider.prompts) == 1
+    assert pairs_unequal == {"investment.portfolio_notes": [(0, 0, "MATCH")]}
+
+
+def test_compare_semantic_facts_matches_residual_after_stripping_matched_prefix_and_preserves_context():
+    import asyncio, json
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    plan = {
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "context_checks": [],
+            "context_checks_by_reference_role": {},
+            "context_check_groups": [],
+            "fields": [{"field": "disclosure_fact", "operation": "semantic", "source_headers": []}],
+        },
+    }
+    sent_a = "本基金投资的前十名证券的发行主体中，招商银行（600036）曾受到监管处罚。"
+    sent_b = "本基金对上述主体所发行证券的投资决策程序符合相关规定。"
+
+    class ForbidProvider:
+        async def generate_text(self, *args, **kwargs):
+            raise AssertionError("Residual exact match should resolve without LLM call")
+
+    prospectus = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": sent_a}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": sent_b}}}},
+            ],
+        }],
+    }
+    periodic_compound = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": sent_a}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": f"{sent_a}\n\n{sent_b}"}}}},
+            ],
+        }],
+    }
+    pairs = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=ForbidProvider()),
+        prospectus,
+        periodic_compound,
+        {"execution_plans": {"investment.portfolio_notes": plan}, "rule_texts": {"investment.portfolio_notes": ""}},
+    ))
+    assert sorted(pairs["investment.portfolio_notes"]) == [(0, 0, "MATCH"), (1, 1, "MATCH")]
+
+    # When remaining item differs slightly so LLM is needed, read-only matched context is included.
+    captured_prompts = []
+
+    class RecordingProvider:
+        async def generate_text(self, system_prompt, user_prompt):
+            captured_prompts.append(user_prompt)
+            return '{"results": [{"target_id": 1, "reference_id": 1, "status": "MATCH"}]}'
+
+    periodic_paraphrased = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.portfolio_notes",
+            "status": "EXTRACTED",
+            "rows": [
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": sent_a}}}},
+                {"fields": {"disclosure_fact": {"evidence": {"status": "LOCATED", "quote": "关于上述招商银行的投资决策程序合规。"}}}},
+            ],
+        }],
+    }
+    pairs2 = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=RecordingProvider()),
+        prospectus,
+        periodic_paraphrased,
+        {"execution_plans": {"investment.portfolio_notes": plan}, "rule_texts": {"investment.portfolio_notes": ""}},
+    ))
+    assert sorted(pairs2["investment.portfolio_notes"]) == [(0, 0, "MATCH"), (1, 1, "MATCH")]
+    assert len(captured_prompts) == 1
+    assert "已确认一致的上文参考" in captured_prompts[0]
+    assert "招商银行（600036）" in captured_prompts[0]
+
+
+def test_empty_disclosures_align_all_scope_no_data_with_same_period_sub_scopes_only():
+    from app.comparison import _match_empty_disclosures
+
+    left = {
+        "status": "EXTRACTED",
+        "disclosures": [
+            {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all"}, "quote": "未持有股票。"},
+        ],
+    }
+    right_same_period = {
+        "status": "EXTRACTED",
+        "disclosures": [
+            {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"market_scope": "境内"}, "quote": "未持有境内股票。"},
+            {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"market_scope": "港股通"}, "quote": "未持有港股通股票。"},
+        ],
+    }
+    pairs = _match_empty_disclosures(left, right_same_period, {"scope_fields": ["market_scope"], "period_fields": ["period_end"]})
+    assert len(pairs) == 2
+
+    # Different period_end must NOT match.
+    right_diff_period = {
+        "status": "EXTRACTED",
+        "disclosures": [
+            {"status": "NO_DATA", "period_end": "2024-12-31", "scope": {"market_scope": "境内"}, "quote": "未持有境内股票。"},
+        ],
+    }
+    assert _match_empty_disclosures(left, right_diff_period, {"scope_fields": ["market_scope"], "period_fields": ["period_end"]}) == []
+
+    # Two distinct sub-scopes without an all-scope anchor must NOT match.
+    only_hk = {
+        "status": "EXTRACTED",
+        "disclosures": [
+            {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"market_scope": "港股通"}, "quote": "未持有港股通股票。"},
+        ],
+    }
+    only_dom = {
+        "status": "EXTRACTED",
+        "disclosures": [
+            {"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"market_scope": "境内"}, "quote": "未持有境内股票。"},
+        ],
+    }
+    assert _match_empty_disclosures(only_dom, only_hk, {"scope_fields": ["market_scope"], "period_fields": ["period_end"]}) == []
+
+
+def test_negative_semantic_row_aligns_with_opposite_side_no_data_disclosure():
+    left_doc = document()
+    right_doc = document()
+    left_doc["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "EXTRACTED",
+        "rows": [],
+        "disclosures": [{
+            "status": "NO_DATA",
+            "period_end": "2025-12-31",
+            "scope": {"disclosure_scope": "all"},
+            "page": 50,
+            "quote": "根据本基金合同规定，本基金不参与股指期货交易。",
+        }],
+    }]
+    right_doc["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "EXTRACTED",
+        "disclosures": [],
+        "rows": [{
+            "label": "股指期货交易",
+            "fields": {
+                "disclosure_fact": {
+                    "raw_text": "根据本基金合同规定，本基金不参与股指期货交易。",
+                    "evidence": {"status": "LOCATED", "page": 10, "quote": "根据本基金合同规定，本基金不参与股指期货交易。"},
+                },
+            },
+        }],
+    }]
+    matched = module_result(compare_documents(left_doc, right_doc), "investment.stock_index_futures")
+    assert matched["status"] == "MATCH"
+
+    # Positive holding row on right must NOT collapse as NO_DATA / MATCH.
+    right_positive = document()
+    right_positive["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "EXTRACTED",
+        "disclosures": [],
+        "rows": [{
+            "label": "IF2512",
+            "fields": {
+                "disclosure_fact": {
+                    "raw_text": "IF2512 1,000 1,156,980,000.00",
+                    "evidence": {"status": "LOCATED", "page": 10, "quote": "IF2512 1,000 1,156,980,000.00"},
+                },
+            },
+        }],
+    }]
+    mismatched = module_result(compare_documents(left_doc, right_positive), "investment.stock_index_futures")
+    assert mismatched["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_common_rows_semantic_partial_unresolved_invariant_and_runtime_pairing():
+    import asyncio
+    from app.comparison import _load_active_investment_plans
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    policy_text = "本报告期内，基金投资股指期货的目的是为了提升基金的流动性水平，以及在期货贴水时作为现货的替代。"
+
+    class ForbidProvider:
+        async def generate_text(self, *args, **kwargs):
+            raise AssertionError("LLM should not be called for unique verbatim substantive sentence")
+
+    left_doc = document()
+    left_doc["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "UNRESOLVED_STRUCTURE",
+        "rows": [
+            {
+                "label": "IF2509",
+                "fields": {"disclosure_fact": {"raw_text": "1800", "evidence": {"status": "UNVERIFIED", "quote": "IF2509 1800"}}},
+            },
+            {
+                "label": "本基金投资股指期货的投资政策",
+                "row_evidence": {"status": "LOCATED", "page": 62, "quote": policy_text},
+                "fields": {"disclosure_fact": {"raw_text": policy_text, "evidence": {"status": "LOCATED", "page": 62, "quote": policy_text}}},
+            },
+        ],
+    }]
+    right_doc = document()
+    right_doc["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "EXTRACTED",
+        "rows": [{
+            "label": "投资政策",
+            "row_evidence": {"status": "LOCATED", "page": 56, "quote": f"7.10 本基金投资股指期货的投资政策 {policy_text}"},
+            "fields": {"disclosure_fact": {"raw_text": policy_text, "evidence": {"status": "LOCATED", "page": 56, "quote": policy_text}}},
+        }],
+    }]
+
+    plans = _load_active_investment_plans()
+    pairs = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=ForbidProvider()),
+        left_doc,
+        right_doc,
+        {"execution_plans": plans, "rule_texts": {}},
+    ))
+    assert pairs["investment.stock_index_futures"] == [(1, 0, "MATCH")]
+
+    # Opposite side EXTRACTED and all its rows paired -> MATCH.
+    matched = module_result(
+        compare_documents(left_doc, right_doc, semantic_pairs=pairs),
+        "investment.stock_index_futures",
+    )
+    assert matched["status"] == "MATCH"
+
+    # Anti-false-MATCH: opposite side EXTRACTED has an unmatched second row -> MUST stay UNRESOLVED_STRUCTURE.
+    right_two_rows = document()
+    right_two_rows["modules"] = [{
+        "rule_id": "investment.stock_index_futures",
+        "status": "EXTRACTED",
+        "rows": [
+            {"label": "投资政策", "fields": {"disclosure_fact": {"raw_text": policy_text, "evidence": {"status": "LOCATED", "page": 56, "quote": policy_text}}}},
+            {"label": "IF2509", "fields": {"disclosure_fact": {"raw_text": "1800", "evidence": {"status": "LOCATED", "page": 21, "quote": "IF2509 1800"}}}},
+        ],
+    }]
+    kept_unresolved = module_result(
+        compare_documents(left_doc, right_two_rows, semantic_pairs=pairs),
+        "investment.stock_index_futures",
+    )
+    assert kept_unresolved["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_canonical_unit_strips_explanatory_parentheses_while_preserving_scale_and_currency():
+    from app.comparison import _canonical_unit, _numeric_equal
+
+    assert _canonical_unit("元（摊余成本）") == "元"
+    assert _canonical_unit("%（占基金资产净值比例）") == "%"
+    assert _canonical_unit("人民币元（公允价值）") == "元"
+    assert _canonical_unit("万元") == "万元"
+    assert _canonical_unit("美元") == "美元"
+
+    assert _numeric_equal(
+        {"normalized_value": "937523163.73", "unit": "元（摊余成本）"},
+        {"normalized_value": "937523163.73", "unit": "元"},
+    ) is True
+    assert _numeric_equal(
+        {"normalized_value": "5.15", "unit": "%（占基金资产净值比例）"},
+        {"normalized_value": "5.15", "unit": "%"},
+    ) is True
+    assert _numeric_equal(
+        {"normalized_value": "100", "unit": "万元"},
+        {"normalized_value": "100", "unit": "元"},
+    ) is None
+    assert _numeric_equal(
+        {"normalized_value": "100", "unit": "美元"},
+        {"normalized_value": "100", "unit": "元"},
+    ) is None
+
+
+def test_quote_only_numeric_cell_matches_when_row_is_located_and_contains_quote():
+    row = lambda row_status, row_quote, cell_status, cell_quote: {
+        "row_key": "112505373",
+        "row_label": "112505373",
+        "security_code": "112505373",
+        "security_name": "25兴业银行CD053",
+        "market_scope": "all",
+        "investment_scope": "all",
+        "row_evidence": {"status": row_status, "page": 11, "quote": row_quote},
+        "fields": {
+            "holding_quantity": {
+                "raw_text": "3,000,000", "normalized_value": "3000000", "unit": "张",
+                "evidence": {"status": cell_status, "page": 11, "quote": cell_quote},
+            },
+            "fair_value": {
+                "raw_text": "299,000,000.00", "normalized_value": "299000000.00", "unit": "元",
+                "evidence": {"status": "LOCATED", "page": 11, "quote": "299,000,000.00"},
+            },
+            "nav_ratio": {
+                "raw_text": "1.64", "normalized_value": "1.64", "unit": "%",
+                "evidence": {"status": "LOCATED", "page": 11, "quote": "1.64"},
+            },
+        },
+    }
+    left_doc = document(disclosure="2025-12-16", period="2025-09-30")
+    right_doc = document(disclosure="2025-10-28", period="2025-09-30")
+    left_doc["modules"] = [{
+        "rule_id": "investment.top_bond_holdings",
+        "status": "EXTRACTED",
+        "rows": [row("LOCATED", "5 112505373 25兴业银行CD053 3,000,000 299,000,000.00 1.64", "LOCATED", "3,000,000")],
+    }]
+    right_doc["modules"] = [{
+        "rule_id": "investment.top_bond_holdings",
+        "status": "EXTRACTED",
+        "rows": [row("LOCATED", "5 112505373 25兴业银行CD053 3,000,000 299,000,000.00 1.64", "QUOTE_ONLY", "3,000,000")],
+    }]
+    assert module_result(compare_documents(left_doc, right_doc), "investment.top_bond_holdings")["status"] == "MATCH"
+
+    # Cell quote missing from row_evidence.quote must stay UNRESOLVED_STRUCTURE.
+    right_doc["modules"][0]["rows"][0]["row_evidence"]["quote"] = "5 112505373 25兴业银行CD053 299,000,000.00 1.64"
+    assert module_result(compare_documents(left_doc, right_doc), "investment.top_bond_holdings")["status"] == "UNRESOLVED_STRUCTURE"
+
+    # Unlocated parent row must stay UNRESOLVED_STRUCTURE.
+    right_doc["modules"][0]["rows"][0]["row_evidence"] = {"status": "QUOTE_ONLY", "page": 11, "quote": "3,000,000"}
+    assert module_result(compare_documents(left_doc, right_doc), "investment.top_bond_holdings")["status"] == "UNRESOLVED_STRUCTURE"
+
+
+def test_generic_compare_marks_both_sides_not_disclosed_as_not_applicable():
+    left_doc = document(disclosure="2025-12-16", period="2025-09-30")
+    right_doc = document(disclosure="2025-10-28", period="2025-09-30")
+    mod = lambda: {
+        "rule_id": "investment.treasury_futures",
+        "status": "EXTRACTED",
+        "rows": [],
+        "disclosures": [{"status": "NOT_DISCLOSED", "period_end": "2025-09-30", "scope": {"disclosure_scope": "all"}, "page": None, "quote": "", "evidence": None}],
+    }
+    left_doc["modules"] = [mod()]
+    right_doc["modules"] = [mod()]
+    res = module_result(compare_documents(left_doc, right_doc), "investment.treasury_futures")
+    assert res["status"] == "NOT_APPLICABLE"
+    assert res["differences"] == []

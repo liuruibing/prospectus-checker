@@ -1,0 +1,178 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-52",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "top_bond_holdings_前五名债券投资明细.md",
+    "stable_rule_id": "investment.top_bond_holdings"
+  },
+  "source_sha256": "5aff69442b46f3da7b7f7f15ee42fb1f776e13d781e1eeebfb1bb32761e881df",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-19T17:22:01+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.top_bond_holdings",
+    "rule_scope": "investment",
+    "display_title": "报告期末前五名债券投资明细",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合披露核对",
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告章节中定位按公允价值、占基金资产净值比例或其他明确排名口径列示的债券投资明细表，结合标题、表头与同节说明判断排名口径与投资范围，保留完整表格、跨页续表和表注。",
+      "preferred_sections": [
+        "投资组合报告",
+        "债券投资明细",
+        "前五名债券投资明细"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "债券投资明细",
+          "前五名债券投资明细"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "债券投资明细",
+          "前五名债券投资明细"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "逐行以原文披露的债券代码作为首选身份，并结合市场范围或投资范围确认唯一身份；债券名称用于交叉核验。代码缺失、重复或市场范围不清时，仅在名称与上下文能唯一对应时匹配，否则待复核。序号、排名、页码和出现顺序不构成身份，排名变化本身不构成差异。",
+      "identity_fields": [
+        "security_code",
+        "security_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "required_scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "security_name"
+      ],
+      "identity_headers": {
+        "security_code": [
+          "债券代码",
+          "代码"
+        ],
+        "security_name": [
+          "债券名称",
+          "证券名称"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "以招募说明书实际披露的债券为核对对象，逐只核对原文披露的债券名称、持有数量、公允价值及占基金资产净值比例；参考报告额外披露的债券不构成差异。仅在双方排名口径、报告期间和投资范围可比且参考表格抽取完整时判断缺失。",
+      "scope_conditions": [
+        "双方排名口径必须可比，标题或表头声明的前五名、前十名或其他范围以原文为准",
+        "双方投资范围与市场范围必须可比",
+        "参考报告表格抽取必须完整，含跨页续表与表注"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "text"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "security_name",
+          "label": "债券名称",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "债券名称",
+            "证券名称"
+          ]
+        },
+        {
+          "field": "holding_quantity",
+          "label": "持有数量",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "数量",
+            "持有数量",
+            "持仓数量"
+          ]
+        },
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值",
+            "市值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例（%）"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留债券代码、债券名称、比较字段原文值及其物理页码和 PDF 单元格证据",
+      "跨页续表属于同一逻辑表时按业务身份合并理解，坐标分别指向实际物理页",
+      "明确无持仓、横线、破折号、空白、零值和未提取须按原文分别记录，不得相互替代",
+      "每项已确认差异保留双方证据以支持 PDF 跳转和框选"
+    ],
+    "review_conditions": [
+      "债券代码缺失、重复或市场范围不清时，仅在债券名称与上下文能唯一对应时匹配，否则该债券待复核",
+      "表格前N名范围不同、续表不完整或参考侧覆盖未确认时，保留待复核",
+      "确认金额单位、数量单位和比例分母一致后方可比较，分母不得混淆基金总资产与基金资产净值",
+      "双方排名口径、报告期间和投资范围不可比时，不得判定为差异，保留待复核并说明原因"
+    ]
+  }
+}

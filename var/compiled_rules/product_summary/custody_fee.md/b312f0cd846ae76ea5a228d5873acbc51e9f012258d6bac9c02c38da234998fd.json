@@ -1,0 +1,207 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-40",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "custody_fee.md",
+    "stable_rule_id": "custody_fee"
+  },
+  "source_sha256": "b312f0cd846ae76ea5a228d5873acbc51e9f012258d6bac9c02c38da234998fd",
+  "public_rules_sha256": "326fe0a228ce0880d791980a9c5faba524f69921b24be6959d3f0aeafdc81167",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-10T23:49:33+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "custody_fee",
+    "rule_scope": "product_summary",
+    "display_title": "托管费率",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "费用",
+    "search_intent": {
+      "target_description": "产品资料概要中适用于本基金的托管费年费率，核对费用项目、适用对象及约定年费率口径。",
+      "preferred_sections": [
+        "投资本基金涉及的费用",
+        "基金运作相关费用",
+        "基金托管费",
+        "托管费",
+        "关联方报酬",
+        "基金费用计提方法、计提标准和支付方式",
+        "费用提取与支付比例"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "投资本基金涉及的费用",
+          "基金运作相关费用"
+        ],
+        "periodic_report": [
+          "基金托管费",
+          "托管费",
+          "关联方报酬"
+        ],
+        "prospectus": [
+          "基金费用计提方法、计提标准和支付方式",
+          "费用提取与支付比例",
+          "托管费计提和支付的完整条款",
+          "版本日期",
+          "更新说明",
+          "其他应披露事项",
+          "托管费调整或基金合同、托管协议修订相关公告及后续披露",
+          "公告目录或事项清单中的相关条目"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [
+            {
+              "fact": "primary.status",
+              "operator": "equals",
+              "value": "CONFIRMED_ABSENT"
+            },
+            {
+              "fact": "primary.applicability",
+              "operator": "equals",
+              "value": "CONFIRMED"
+            },
+            {
+              "fact": "scope.fund_identity",
+              "operator": "matches_target",
+              "value": "target.scope.fund_identity"
+            },
+            {
+              "fact": "scope.effective_time",
+              "operator": "matches_target",
+              "value": "target.scope.effective_time"
+            }
+          ],
+          "when_any": [],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "按原文确认费用项目为托管费；核对该项目是否适用于本基金，不以其他费用项目作为匹配证据。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "fund_identity",
+        "fact_nature",
+        "effective_time"
+      ],
+      "required_scope_fields": [
+        "fund_identity",
+        "fact_nature",
+        "effective_time"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "row_key": [
+          "费用项目",
+          "项目名称"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "仅比较适用于本基金的托管费年费率；费用项目、适用对象、计费口径及适用时点须能对应。固定比例或固定费率与按前一日基金资产净值以约定年费率计提可对应同一费率，计费基数和实际费用金额不作为比较值。",
+      "scope_conditions": [
+        "费用项目必须为托管费，不得以其他费用项目替代。",
+        "适用对象必须为本基金；不能仅凭主基金身份推断适用范围。",
+        "比较约定的年费率百分比；不比较计算基数或实际费用金额。",
+        "定期报告作为主来源时，其披露内容须在概要编制时点已可用；报告期末不要求等于概要编制日。",
+        "使用招募说明书补充时，版本须在概要编制日之前或当日发布，条款须明确适用于本基金并披露该时点适用的现行托管费年费率。",
+        "招募说明书封面仅到月份时，只有规范年月日文件名日期落在封面月份内且与内文无冲突，才可作为日期辅助证据，并须说明日期证据来自文件名；不满足时不得据此断言发布日期。",
+        "招募说明书条款注明未来生效、版本晚于概要编制日、适用对象不符或存在其他明确相反证据时，不得作为已确认适用的补充依据。",
+        "若已选主报告满足日期筛选、同一费用项目和适用对象的百分比相同且双方没有变更提示，可确认披露值一致。",
+        "招募说明书版本在编制日之前或当日发布且直接载明本基金现行托管费年费率时，按该版本条款核对；不因目录列有历史费率调整公告而要求重新推导调整内容或生效日。",
+        "对象冲突或费率不同须继续核实适用期间，不得仅凭期间不同判定差异。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告送出日期不晚于概要编制日",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.sent_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.metadata.fund_name",
+              "reference_path": "document.metadata.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.metadata.fund_code",
+              "reference_path": "document.metadata.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "annual_rate",
+          "label": "托管费年费率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "年费率",
+            "年费率（%）",
+            "费率",
+            "费率（%）",
+            "托管费年费率"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "引用并核验产品资料概要中托管费年费率的原文证据及其项目、适用对象和口径。",
+      "引用并核验所选参考来源中同一基金托管费年费率的原文证据；不得将候选检索失败、未命中或引用未核实表述为已确认未披露。",
+      "只有声称定期报告未披露时，才须有相关报告内容已完整检查及明确未披露依据。",
+      "使用招募说明书时，核验并引用直接载明费率的句子或表格单元；同时核验基金适用范围、费率性质、版本日期及目标时点适用性。",
+      "招募说明书封面日期仅到月份且以文件名日期辅助判断发布日期时，记录该证据来自文件名，并核对文件名日期格式、月份范围及与内文是否冲突。",
+      "检查招募说明书版本日期、更新说明、其他应披露事项及相关公告或后续披露；公告标题或发布日期本身不等于生效日期。",
+      "记录基金名称或基金代码等可用身份原文依据，以及费率比较所需的适用时点、费用项目和计费口径证据。"
+    ],
+    "review_conditions": [
+      "基金身份共同依据不足或存在明确冲突时待复核，不生成字段差异。",
+      "费用项目、适用基金、年费率性质、计费口径或适用时点不能由原文确认时待复核。",
+      "定期报告检索不完整、候选未命中、检索或模型失败、引用未核实，不得据此声称定期报告已确认未披露；但不阻止独立审核招募说明书是否能证明现行合同年费率。",
+      "招募说明书版本日期或目标时点适用性无法确认时待复核；封面月份与规范文件名日期不足以满足规则条件时，不得据文件名断言发布日期。",
+      "招募说明书版本晚于概要编制日、条款明确尚未生效、适用对象不符或存在其他明确相反证据时待复核。",
+      "候选章节出现直接载明费率的句子或表格单元时，必须引用并核验该证据，不得同时称候选未提供费率。",
+      "对象冲突或费率不同须进一步核实适用期间；不得只凭期间不同判定差异。",
+      "仅因招募说明书目录列有历史费率调整公告，不得待复核。"
+    ]
+  }
+}

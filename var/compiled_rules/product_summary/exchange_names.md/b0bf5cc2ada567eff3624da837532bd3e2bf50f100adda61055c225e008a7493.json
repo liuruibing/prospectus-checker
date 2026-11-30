@@ -1,0 +1,113 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-21",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "exchange_names.md",
+    "stable_rule_id": "exchange_names"
+  },
+  "source_sha256": "b0bf5cc2ada567eff3624da837532bd3e2bf50f100adda61055c225e008a7493",
+  "public_rules_sha256": "1a6a5768b8e2263d55fcf18cabbfd0a9c130dacea05717c8e37acc6864d621ce",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-10T12:29:09+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "exchange_names",
+    "rule_scope": "product_summary",
+    "display_title": "场内简称与扩位证券简称",
+    "business_group": "基金名称信息",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "产品资料概要中基金的场内简称与扩位证券简称，分别核对，不视为可互换的同一标签。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "基金份额上市交易",
+          "其他重大事件"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按原文证据确认基金身份及名称所指对象；场内简称与扩位证券简称分别作为独立比较字段。",
+      "identity_fields": [
+        "fund_identity"
+      ],
+      "scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "fund_identity": [
+          "基金名称",
+          "基金全称",
+          "基金简称",
+          "基金代码"
+        ]
+      },
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "确认定期报告与产品资料概要对应同一基金，并根据上下文确认名称所指对象。",
+      "scope_conditions": [
+        "结合指标所指对象、份额、期间和生效时点判断；仅使用原文能够确认的范围信息，不据此推断完整一致。"
+      ],
+      "context_checks": [
+        {
+          "label": "基金身份",
+          "target_path": "module.scope.fund_identity",
+          "reference_path": "module.scope.fund_identity",
+          "operation": "matches_target",
+          "required": true
+        }
+      ],
+      "fields": [
+        {
+          "field": "exchange_short_name",
+          "label": "场内简称",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "场内简称",
+            "上市简称"
+          ]
+        },
+        {
+          "field": "extended_securities_short_name",
+          "label": "扩位证券简称",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "扩位证券简称"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "分别记录产品资料概要与适用定期报告中场内简称、扩位证券简称的原文证据及其字段对应关系。",
+      "以适用定期报告为主参考，结合交易场所名称披露上下文确认；关键词仅用于辅助定位。",
+      "记录能够确认基金身份、指标对象、份额、期间和生效时点的原文证据。",
+      "允许不改变业务含义的措辞差异；不得仅凭相同词语、相近数值或主基金身份推断完整一致。"
+    ],
+    "review_conditions": [
+      "基金身份、指标对象、适用份额、期间或生效时点无法对应时，保留待复核并说明缺少的证据。",
+      "来源未完整检索、原文证据不能核实或相关限制条件无法确认时，保留待复核并说明缺少的证据。",
+      "不得将招募说明书或其他未列明文件自动作为补充来源。"
+    ]
+  }
+}

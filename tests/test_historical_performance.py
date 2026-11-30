@@ -702,3 +702,307 @@ def test_since_inception_matches_same_period_end_and_ignores_older_report():
     )
     assert only_old[0]["status"] == "UNRESOLVED"
     assert "截止日不一致" in (only_old[0].get("review_message") or "")
+
+
+def test_runtime_check_performance_scopes_rules_per_report_and_skips_inapplicable_extractions(monkeypatch):
+    import asyncio
+    from app import runtime
+
+    p_2024 = {
+        **_row(2024, None, "17.38%", "14.68%"),
+        "label": "2024.01.01-2024.12.31",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+    }
+    p_2024["row_evidence"]["quote"] = "2024.01.01-2024.12.31 17.38% 14.68%"
+    p_inception = {
+        **_row(2025, None, "82.48%", "46.24%"),
+        "label": "自基金合同生效起至今",
+        "period_year": None,
+        "period_start": None,
+        "period_end": None,
+        "start_date": None,
+        "end_date": None,
+    }
+    target = {
+        **_document("prospectus.pdf", "2025-06-30", [p_2024]),
+        "modules": [
+            {"rule_id": "performance.annual_performance", "status": "EXTRACTED", "rows": [p_2024]},
+            {"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [p_inception]},
+        ],
+    }
+    target["document_info"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata_evidence"] = {"period_end": {"status": "LOCATED", "quote": "2025 年06 月30 日"}}
+
+    mid_inception = {
+        **_row(2025, "华泰柏瑞沪深300ETF", "82.48%", "46.24%"),
+        "label": "自基金合同生效起至今",
+        "period_year": None,
+        "period_start": None,
+        "period_end": None,
+    }
+    mid_doc = {
+        **_document("mid-2025.pdf", "2025-08-30", []),
+        "modules": [{"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [mid_inception]}],
+    }
+    mid_doc["document_info"].update(fund_name="华泰柏瑞沪深300ETF", report_subtype="interim", period_end="2025-06-30")
+
+    r_2024 = {
+        **_row(2024, "华泰柏瑞沪深300ETF", "17.38%", "14.68%"),
+        "label": "过去一年",
+        "period_year": None,
+        "period_start": None,
+        "period_end": None,
+    }
+    r_2024["row_evidence"]["quote"] = "过去一年 17.38% 14.68%"
+    annual_doc = {
+        **_document("annual-2024.pdf", "2025-03-31", [r_2024]),
+        "modules": [{"rule_id": "performance.annual_performance", "status": "EXTRACTED", "rows": [r_2024]}],
+    }
+    annual_doc["document_info"].update(fund_name="华泰柏瑞沪深300ETF", report_subtype="annual", period_end="2024-12-31")
+    annual_doc["metadata_evidence"] = {"period_end": {"status": "QUOTE_ONLY", "quote": "2024-12-31"}}
+
+    by_name = {"prospectus.pdf": target, "mid-2025.pdf": mid_doc, "annual-2024.pdf": annual_doc}
+    seen_rules: dict[str, set[str]] = {}
+
+    async def fake_analyze_document(*, filename, content, role, provider, force_refresh=False, trace_callback=None, rule_snapshot=None):
+        seen_rules[filename] = set((rule_snapshot or {}).get("rule_texts", {}).keys())
+        return dict(by_name[filename])
+
+    monkeypatch.setattr(runtime, "analyze_document", fake_analyze_document)
+    preflight = {
+        "prospectus": {
+            "fund_name": "华泰柏瑞沪深300ETF", "date_interval": {"start": "2025-11-01", "end": "2025-11-30"},
+            "portfolio_period_end_interval": {"start": "2025-06-30", "end": "2025-06-30"},
+        },
+        "periodic_report": {
+            "fund_name": "华泰柏瑞沪深300ETF", "report_subtype": "interim",
+            "date_interval": {"start": "2025-06-30", "end": "2025-06-30"},
+            "report_send_date_interval": {"start": "2025-08-30", "end": "2025-08-30"},
+        },
+        "historical_reports": {
+            "historical_report_001": {
+                "fund_name": "华泰柏瑞沪深300ETF", "report_subtype": "annual",
+                "date_interval": {"start": "2024-12-31", "end": "2024-12-31"},
+                "report_send_date_interval": {"start": "2025-03-31", "end": "2025-03-31"},
+            },
+        },
+    }
+    payload = {
+        "prospectus_filename": "prospectus.pdf", "prospectus_content": b"%PDF",
+        "periodic_filename": "mid-2025.pdf", "periodic_content": b"%PDF",
+        "historical_reports": [{"role": "historical_report_001", "filename": "annual-2024.pdf", "content": b"%PDF"}],
+    }
+    modules, _ = asyncio.run(runtime._check_performance(runtime.WorkflowContext(input_val=payload, provider=None), payload, preflight))
+    assert seen_rules["prospectus.pdf"] == {"performance.annual_performance", "performance.since_inception"}
+    assert seen_rules["mid-2025.pdf"] == {"performance.since_inception"}
+    assert seen_rules["annual-2024.pdf"] == {"performance.annual_performance"}
+
+    by_id = {m["rule_id"]: m for m in modules}
+    assert by_id["performance.since_inception"]["status"] == "MATCH"
+    assert by_id["performance.annual_performance"]["checks"][0]["status"] == "MATCH"
+    assert "参考文件身份、报告时点或章节结构未满足规则要求。" not in (by_id["performance.annual_performance"].get("review_message") or "")
+
+
+def test_runtime_check_performance_interim_only_marks_annual_not_applicable(monkeypatch):
+    import asyncio
+    from app import runtime
+
+    p_inception = {
+        **_row(2025, None, "82.48%", "46.24%"),
+        "label": "自基金合同生效起至今",
+        "period_year": None, "period_start": None, "period_end": None,
+    }
+    target = {
+        **_document("prospectus.pdf", "2025-06-30", []),
+        "modules": [{"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [p_inception]}],
+    }
+    target["document_info"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata_evidence"] = {"period_end": {"status": "LOCATED", "quote": "2025 年06 月30 日"}}
+
+    mid_doc = {
+        **_document("mid-2025.pdf", "2025-08-30", []),
+        "modules": [{"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [p_inception]}],
+    }
+    mid_doc["document_info"].update(fund_name="华泰柏瑞沪深300ETF", report_subtype="interim", period_end="2025-06-30")
+
+    seen_rules: dict[str, set[str]] = {}
+
+    async def fake_analyze_document(*, filename, content, role, provider, force_refresh=False, trace_callback=None, rule_snapshot=None):
+        seen_rules[filename] = set((rule_snapshot or {}).get("rule_texts", {}).keys())
+        return dict(target if filename == "prospectus.pdf" else mid_doc)
+
+    monkeypatch.setattr(runtime, "analyze_document", fake_analyze_document)
+    preflight = {
+        "prospectus": {"fund_name": "华泰柏瑞沪深300ETF", "date_interval": {"start": "2025-11-01", "end": "2025-11-30"}},
+        "periodic_report": {
+            "fund_name": "华泰柏瑞沪深300ETF", "report_subtype": "interim",
+            "date_interval": {"start": "2025-06-30", "end": "2025-06-30"},
+            "report_send_date_interval": {"start": "2025-08-30", "end": "2025-08-30"},
+        },
+    }
+    payload = {
+        "prospectus_filename": "prospectus.pdf", "prospectus_content": b"%PDF",
+        "periodic_filename": "mid-2025.pdf", "periodic_content": b"%PDF",
+    }
+    modules, _ = asyncio.run(runtime._check_performance(runtime.WorkflowContext(input_val=payload, provider=None), payload, preflight))
+    assert seen_rules["prospectus.pdf"] == {"performance.since_inception"}
+    assert seen_rules["mid-2025.pdf"] == {"performance.since_inception"}
+    by_id = {m["rule_id"]: m for m in modules}
+    assert by_id["performance.since_inception"]["status"] == "MATCH"
+    assert by_id["performance.annual_performance"]["status"] == "NOT_APPLICABLE"
+
+
+def test_partial_unresolved_reference_module_still_compares_located_years():
+    p_2024 = {
+        **_row(2024, None, "17.38%", "14.68%"),
+        "label": "2024.01.01-2024.12.31",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+    }
+    p_2024["row_evidence"]["quote"] = "2024.01.01-2024.12.31 17.38% 14.68%"
+    p_2023 = {
+        **_row(2023, None, "-9.65%", "-11.38%"),
+        "label": "2023.01.01-2023.12.31",
+        "start_date": "2023-01-01",
+        "end_date": "2023-12-31",
+    }
+    p_2023["row_evidence"]["quote"] = "2023.01.01-2023.12.31 -9.65% -11.38%"
+    target = _document("prospectus.pdf", "2025-06-30", [p_2023, p_2024])
+    target["document_info"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata"].update(fund_name="华泰柏瑞沪深300ETF", period_end="2025-06-30")
+    target["metadata_evidence"] = {"period_end": {"status": "LOCATED", "quote": "2025 年06 月30 日"}}
+
+    r_2024 = {
+        **_row(2024, "华泰柏瑞沪深300ETF", "17.38%", "14.68%"),
+        "label": "2024",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+    }
+    r_2023_bad = {
+        **_row(2023, "华泰柏瑞沪深300ETF", "-9.65%", "0%"),
+        "label": "2023",
+        "start_date": "2023-01-01",
+        "end_date": "2023-12-31",
+    }
+    r_2023_bad["row_evidence"]["status"] = "UNVERIFIED"
+    r_2023_bad["fields"]["nav_growth_rate"]["evidence"]["status"] = "UNVERIFIED"
+    annual_doc = {
+        **_document("annual-2024.pdf", "2025-03-31", []),
+        "modules": [{
+            "rule_id": "performance.annual_performance",
+            "status": "UNRESOLVED_STRUCTURE",
+            "rows": [r_2024, r_2023_bad],
+        }],
+    }
+    annual_doc["document_info"].update(fund_name="华泰柏瑞沪深300ETF", report_subtype="annual", period_end="2024-12-31")
+    annual_doc["metadata"].update(fund_name="华泰柏瑞沪深300ETF", report_subtype="annual", period_end="2024-12-31")
+    annual_doc["metadata_evidence"] = {"period_end": {"status": "QUOTE_ONLY", "quote": "2024 年12 月31 日"}}
+
+    snap = capture_investment_rule_snapshot(scope="historical_performance")
+    modules = performance_modules_for_report(
+        target,
+        [{"role": "historical_report_001", "document": annual_doc}],
+        {"performance.annual_performance": snap["execution_plans"]["performance.annual_performance"]},
+    )
+    by_key = {(c["row_label"], c["field_key"]): c["status"] for c in modules[0]["checks"]}
+    assert by_key[("2024 年", "nav_growth_rate")] == "MATCH"
+    assert by_key[("2024 年", "benchmark_return_rate")] == "MATCH"
+
+
+def test_since_inception_matches_chengliqi_label_variant_and_excludes_effective_date_row():
+    from app.historical_performance import _is_since_inception_label
+
+    assert _is_since_inception_label("自基金成立起至2025.12.31") is True
+    assert _is_since_inception_label("自基金合同生效起至今") is True
+    assert _is_since_inception_label("自基金分级生效日起至今") is True
+    assert _is_since_inception_label("基金合同生效日(2012年3月21日)基金份额总额") is False
+
+    p_rows = [
+        {
+            **_row(2025, "招商产业债券A", "131.06%", "43.91%"),
+            "label": "自基金成立起至2025.12.31",
+            "period_year": None, "period_start": None, "period_end": None,
+        },
+        {
+            **_row(2025, "招商产业债券C", "58.78%", "35.93%"),
+            "label": "自基金成立起至2025.12.31",
+            "period_year": None, "period_start": None, "period_end": None,
+        },
+    ]
+    r_rows = [
+        {
+            **_row(2025, "招商产业债券A", "131.06%", "43.91%"),
+            "label": "自基金合同生效起至今",
+            "period_year": None, "period_start": None, "period_end": None,
+        },
+        {
+            **_row(2025, "招商产业债券C", "58.78%", "35.93%"),
+            "label": "自基金合同生效起至今",
+            "period_year": None, "period_start": None, "period_end": None,
+        },
+    ]
+    target = {
+        **_document("prospectus.pdf", "2025-12-31", []),
+        "modules": [{"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": p_rows}],
+    }
+    target["document_info"].update(fund_name="招商产业债券", period_end="2025-12-31")
+    target["metadata"].update(fund_name="招商产业债券", period_end="2025-12-31")
+    report = {
+        **_document("q4-2025.pdf", "2026-01-21", []),
+        "modules": [{"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": r_rows}],
+    }
+    report["document_info"].update(fund_name="招商产业债券", report_subtype="quarterly", period_end="2025-12-31")
+    report["metadata"].update(fund_name="招商产业债券", period_end="2025-12-31")
+
+    snap = capture_investment_rule_snapshot(scope="historical_performance")
+    modules = performance_modules_for_report(
+        target,
+        [{"role": "periodic_report", "document": report}],
+        {"performance.since_inception": snap["execution_plans"]["performance.since_inception"]},
+    )
+    assert modules[0]["status"] == "MATCH"
+    assert len(modules[0]["checks"]) == 4
+    assert all(c["status"] == "MATCH" for c in modules[0]["checks"])
+
+
+def test_share_class_collapses_generic_single_share_placeholders_without_affecting_qualified_shares():
+    from app.historical_performance import _share_class
+
+    for placeholder in ("全部基金份额", "全部份额", "所有份额", "不区分份额", "未分级", "本基金", "all", "华泰柏瑞沪深300ETF"):
+        assert _share_class({"share_class": placeholder}) == ""
+
+    assert _share_class({"share_class": "A类基金份额"}) == "a"
+    assert _share_class({"share_class": "招商产业债券C"}) == "c"
+    assert _share_class({"share_class": "人民币份额"}) == "人民币份额"
+    assert _share_class({"share_class": "美元现汇"}) == "美元现汇"
+
+    target = {
+        **_document("prospectus.pdf", "2024-12-31", [
+            {**_row(2023, "全部基金份额", "1.00%", "1.00%"), "label": "2023年", "period_year": "2023"},
+            {**_row(2024, "全部基金份额", "2.00%", "2.00%"), "label": "2024年", "period_year": "2024"},
+        ]),
+    }
+    target["document_info"].update(fund_name="测试单一份额ETF", period_end="2024-12-31")
+    target["metadata"].update(fund_name="测试单一份额ETF", period_end="2024-12-31")
+    target["metadata_evidence"] = {"period_end": {"status": "LOCATED", "quote": "2024 年 12 月 31 日"}}
+
+    r_2024 = {**_row(2024, "all", "2.00%", "2.00%"), "label": "过去一年", "period_year": "2024"}
+    r_2024["row_evidence"]["quote"] = "过去一年 2.00% 2.00%"
+    annual_doc = _document("annual-2024.pdf", "2025-03-31", [r_2024])
+    annual_doc["document_info"].update(fund_name="测试单一份额ETF", report_subtype="annual", period_end="2024-12-31")
+    annual_doc["metadata"].update(fund_name="测试单一份额ETF", report_subtype="annual", period_end="2024-12-31")
+    annual_doc["metadata_evidence"] = {"period_end": {"status": "QUOTE_ONLY", "quote": "2024 年 12 月 31 日"}}
+
+    snap = capture_investment_rule_snapshot(scope="historical_performance")
+    modules = performance_modules_for_report(
+        target,
+        [{"role": "historical_report_001", "document": annual_doc}],
+        {"performance.annual_performance": snap["execution_plans"]["performance.annual_performance"]},
+    )
+    by_key = {(c["row_label"], c["field_key"]): c["status"] for c in modules[0]["checks"]}
+    assert by_key[("2024 年 全部基金份额", "nav_growth_rate")] == "MATCH"
+    assert by_key[("2024 年 全部基金份额", "benchmark_return_rate")] == "MATCH"
+    assert "全部基金份额 类" not in (modules[0].get("review_message") or "")

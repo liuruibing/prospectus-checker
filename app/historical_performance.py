@@ -32,21 +32,30 @@ def _row_value(row: dict[str, Any], key: str) -> str:
 
 def _share_class(row: dict[str, Any]) -> str:
     value = _row_value(row, "share_class")
-    if value in {"", "all", "none", "null", "unknown", "不区分", "全部", "单一份额", "本基金", "基金份额"}:
+    if value in {"", "all", "none", "null", "unknown"}:
         return ""
-    match = re.search(r"(?<![a-z])([a-z])(?:类(?:份额)?|份额)?$", value)
+    match = re.search(r"(?<![a-z])([a-z])(?:类(?:基金)?份额|类|基金份额|份额)?$", value)
     if match:
         return match[1]
-    if re.search(r"(?:etf|lof|fof|qdii|reits?|基金)$", value):
-        return ""
+    if not re.search(r"美元|港币|欧元|日元|英镑|人民币|现汇|现钞|前端|后端", value):
+        if (re.fullmatch(
+                r"(?:全部|所有|全体|单一|唯一|默认|整体|合计|合并|总|本基金|无|未分级|未分类|不分级|不分类|不区分|未区分|不分|未分|主|普通)?(?:基金)?(?:份额|类别|分级|分类)?",
+                value)
+                or re.search(r"(?:etf|lof|fof|qdii|reits?|基金)$", value)):
+            return ""
     return value
 
 
 def _is_since_inception_label(label: str) -> bool:
     normalized = normalize_text(label)
-    return bool(normalized) and any(
-        token in normalized
-        for token in ("合同生效", "成立以来", "设立以来", "生效起至今", "生效以来")
+    if not normalized:
+        return False
+    return (
+        any(
+            token in normalized
+            for token in ("合同生效", "生效起", "生效日起", "生效以来", "成立起", "成立以来", "设立起", "设立以来")
+        )
+        and any(marker in normalized for marker in ("自", "以来", "至今", "起至", "日至"))
     )
 
 
@@ -336,7 +345,7 @@ def compare_historical_documents(
             for identity, row in rows_by_identity.items()
         }
         reference_errors: list[dict[str, Any]] = []
-        period_mismatch_errors: list[dict[str, Any]] = []
+        non_applicable_ref_errors: list[dict[str, Any]] = []
         for reference in references:
             role = str(reference.get("role") or "")
             declared_role = plan["source_selection"]["primary_role"]
@@ -353,8 +362,15 @@ def compare_historical_documents(
             filters_ok, document_filters = evaluate_reference_document_filters(
                 plan, declared_role, document,
             )
+            has_located_ref_rows = bool(
+                reference_module
+                and any(
+                    row.get("row_evidence", {}).get("status") == "LOCATED" and not row.get("schema_warnings")
+                    for row in reference_module.get("rows", [])
+                )
+            )
             if (not context_ok or not filters_ok or not reference_module
-                    or reference_module.get("status") != "EXTRACTED"):
+                    or (reference_module.get("status") != "EXTRACTED" and not has_located_ref_rows)):
                 failed_period_only = (
                     is_since_inception
                     and filters_ok
@@ -368,6 +384,11 @@ def compare_historical_documents(
                         for c in context_checks
                     )
                 )
+                ref_subtype = str((document.get("document_info") or {}).get("report_subtype") or "").strip().lower()
+                is_interim_for_annual = (
+                    rule_id == "performance.annual_performance"
+                    and ref_subtype in {"interim", "semiannual", "semi_annual"}
+                )
                 error_entry = {
                     "role": role, "filename": document.get("filename"),
                     "status": "UNRESOLVED", "context_checks": context_checks,
@@ -375,12 +396,14 @@ def compare_historical_documents(
                     "message": (
                         "参考报告期末与招募说明书业绩截止日不一致，未核对成立以来累计业绩。"
                         if failed_period_only
+                        else "中期报告不作为逐年度基金业绩参考来源。"
+                        if is_interim_for_annual
                         else (reference_module or {}).get("review_message")
                         or "参考文件身份、报告时点或章节结构未满足规则要求。"
                     ),
                 }
-                if failed_period_only:
-                    period_mismatch_errors.append(error_entry)
+                if failed_period_only or is_interim_for_annual:
+                    non_applicable_ref_errors.append(error_entry)
                 else:
                     reference_errors.append(error_entry)
                 continue
@@ -423,8 +446,8 @@ def compare_historical_documents(
                             "conflict": True,
                         })
 
-        if is_since_inception and period_mismatch_errors and not any(comp["sources"] for comp in comparisons.values()):
-            reference_errors.extend(period_mismatch_errors)
+        if non_applicable_ref_errors and not any(comp["sources"] for comp in comparisons.values()) and not reference_errors:
+            reference_errors.extend(non_applicable_ref_errors)
 
         for comparison in comparisons.values():
             sources = comparison["sources"]
@@ -575,7 +598,7 @@ def performance_modules_for_report(
             messages.append(item["reference_errors"][0]["message"])
         if uncovered_identities:
             identities_text = "、".join(
-                f"{year} 年 {share if share.endswith('类') else share + ' 类'}" if share else f"{year} 年"
+                f"{year} 年 {share + ' 类' if len(share) == 1 else share}" if share else f"{year} 年"
                 for year, share in sorted(uncovered_identities)
             )
             messages.append(f"所选报告未找到以下年度和份额的可核验对照数据：{identities_text}。")

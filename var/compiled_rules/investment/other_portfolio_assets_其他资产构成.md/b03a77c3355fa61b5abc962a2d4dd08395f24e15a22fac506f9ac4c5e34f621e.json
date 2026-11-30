@@ -1,0 +1,141 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "other_portfolio_assets_其他资产构成.md",
+    "stable_rule_id": "investment.other_portfolio_assets"
+  },
+  "source_sha256": "b03a77c3355fa61b5abc962a2d4dd08395f24e15a22fac506f9ac4c5e34f621e",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:38+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.other_portfolio_assets",
+    "rule_scope": "investment",
+    "display_title": "其他资产构成",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合",
+    "search_intent": {
+      "target_description": "在招募说明书和定期报告的投资组合报告中定位‘其他资产构成’‘其他各项资产构成’‘期末其他各项资产构成’章节及其跨页续表",
+      "preferred_sections": [
+        "其他资产构成",
+        "其他各项资产构成",
+        "期末其他各项资产构成"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "其他资产构成",
+          "其他各项资产构成",
+          "期末其他各项资产构成"
+        ],
+        "periodic_report": [
+          "其他资产构成",
+          "其他各项资产构成",
+          "期末其他各项资产构成"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按原文项目名称匹配其他资产构成行；仅在同表同项目含义明确时，‘应收证券清算款’与‘应收清算款’视为同一名称；单独保留并核对‘合计’行。",
+      "identity_fields": [
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [
+        {
+          "canonical_identity": "应收证券清算款",
+          "equivalent_labels": [
+            "应收清算款"
+          ]
+        }
+      ],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "比较双方其他资产构成表中按原文项目名称唯一对应的行；只有双方均披露且口径一致的金额值才比较。",
+      "scope_conditions": [
+        "只比较双方均披露且能按原文身份唯一对应的行；双方共有行之外的记录不判缺失差异。",
+        "先确认同基金身份，并确认双方组合报告期末完全一致。",
+        "明确无持仓或不适用须有对应章节原文；缺少章节或列时保留待复核；没有表格时不得从其他章节补表。",
+        "比较金额，表头包含“金额”“金额（元）”。"
+      ],
+      "context_checks": [
+        {
+          "label": "组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "amount",
+          "label": "金额",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "金额",
+            "金额（元）"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "保留原文项目名称、金额字段、页码和单元格位置，并保留表格整体表头、跨页续表、行名及单位。",
+      "续页优先以重复表头确认列语义；没有表头时，只有在相邻页续表候选唯一且列数与版面结构吻合并确认属于同一张表时，才沿用前页映射。",
+      "金额使用准确的十进制解析，考虑千位分隔符、全角字符及已确认的单位换算；不自动采用舍入容差。",
+      "严格区分空白、横线、破折号、数值零、缺失行和未提取状态；只有原文明示或对应规则支持时才按未持有处理。",
+      "引用尽量覆盖从行标识到目标单元格的连续内容；漏掉中间文本时仍检查唯一对应的原始单元格，关系有歧义时待复核。"
+    ],
+    "review_conditions": [
+      "双方均须有‘其他资产构成’‘其他各项资产构成’或‘期末其他各项资产构成’章节原文；缺少章节或列时保留待复核，不得从相似会计附注或其他品种取表。",
+      "行身份不能按原文项目名称唯一对应时保留待复核；双方共有行之外的记录不判缺失差异。",
+      "明确无持仓或不适用须有对应章节原文；没有表格时仅按明确无持仓原文记录披露，不得从其他章节补表，也不得把前几名披露当作整体无持仓的范围。",
+      "‘应收证券清算款’与‘应收清算款’仅在表内同项目含义明确时视为同一名称。",
+      "单独核对‘合计’行。",
+      "仅当双方披露且口径一致的数值才可比较；引用不完整时保留待复核。",
+      "确认双方组合报告适用的投资范围及披露口径一致。"
+    ]
+  }
+}

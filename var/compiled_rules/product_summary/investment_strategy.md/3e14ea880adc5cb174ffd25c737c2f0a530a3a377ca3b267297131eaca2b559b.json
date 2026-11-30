@@ -1,0 +1,121 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "investment_strategy.md",
+    "stable_rule_id": "investment_strategy"
+  },
+  "source_sha256": "3e14ea880adc5cb174ffd25c737c2f0a530a3a377ca3b267297131eaca2b559b",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:40:05+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment_strategy",
+    "rule_scope": "product_summary",
+    "display_title": "主要投资策略",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要中的主要投资策略，关注资产类别、投资方法、配置方式及重要限制等实质要点；优先查阅适用定期报告，按上下文和完整表述比较，不以单个策略关键词作为唯一证据。",
+      "preferred_sections": [
+        "基金投资与净值表现",
+        "基金投资",
+        "基金产品说明",
+        "产品说明",
+        "基金产品概况",
+        "基金简介",
+        "基金基本情况",
+        "投资策略和运作分析",
+        "投资策略和业绩表现"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "基金投资与净值表现",
+          "基金投资"
+        ],
+        "periodic_report": [
+          "基金产品说明",
+          "产品说明",
+          "基金产品概况",
+          "基金简介",
+          "基金基本情况",
+          "投资策略和运作分析",
+          "投资策略和业绩表现"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "本指标为段落型主要投资策略核对，无逐行身份、层级或逐行范围字段；按目标概要披露的策略整体与适用定期报告对应章节的完整表述比较。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对产品资料概要中的主要投资策略，以适用定期报告为主参考来源；按完整上下文比较实质策略内容，不以单个关键词或目录性提纲作为唯一证据。",
+      "scope_conditions": [
+        "核对对象为产品资料概要中的主要投资策略，参考来源限于适用定期报告。",
+        "比较时确认指标所指对象、适用份额、期间和生效时点与目标概要披露能够对应。",
+        "按上下文和完整表述比较，不以单个策略关键词作为唯一证据。",
+        "区分实质策略内容与目录性信息；仅列举编号子标题、条款名称或“详见某章节”的提纲不作为额外待核对指标。",
+        "若概要另有具体方法、数值或限制而主报告未覆盖，保留待确认，不把概括披露当作完整覆盖。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "investment_strategy",
+          "label": "主要投资策略（含资产类别、投资方法、配置方式及重要限制等实质要点）",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要：在“基金投资与净值表现”或“基金投资”等章节查找主要投资策略原文，保留完整上下文。",
+      "定期报告：在“基金产品说明”“产品说明”“基金产品概况”“基金简介”“基金基本情况”“投资策略和运作分析”“投资策略和业绩表现”等章节查找主要投资策略原文，保留完整上下文。",
+      "比较资产类别、投资方法、配置方式及重要限制等实质要点，不以单个策略关键词作为唯一证据。",
+      "区分实质策略内容与目录性信息：仅列举编号子标题、条款名称或“详见某章节”的提纲不作为额外待核对指标。",
+      "若概要另有具体方法、数值或限制而主报告未覆盖，保留待确认，不把概括披露当作完整覆盖。",
+      "记录来源时点是否满足：定期报告送出日期不晚于产品资料概要编制日期（或送出日期）。",
+      "来源未完整检索、原文证据不能核实、指标对象/份额/期间无法对应时，保留待复核并说明缺少证据。"
+    ],
+    "review_conditions": [
+      "核对时确认指标所指对象、适用份额、期间和生效时点能够对应；若无法对应，保留待复核并说明缺少证据。",
+      "允许不改变业务含义的措辞差异；不能只凭相同词语、相近数值或主基金身份推断完整一致。",
+      "区分实质策略内容与目录性信息；仅列举编号子标题、条款名称或“详见某章节”的提纲不作为额外待核对指标；不能仅因主报告未重复这些标题，就将已完整对应的实质策略判为待确认。",
+      "若产品资料概要另有具体方法、数值或限制而主报告未覆盖，则保留待确认，不把概括披露当作完整覆盖。",
+      "来源未完整检索、原文证据不能核实，或规则中列出的限制条件无法确认时，保留待复核并说明缺少的证据。",
+      "当指标自身原文指向明确冲突的不同主体，或指标自身涉及具体代码与份额归属而依据不足时，仅将该指标保留待复核。"
+    ]
+  }
+}

@@ -91,15 +91,20 @@
         </div>
         <div class="batch-group-fields">
           <label><span>定期报告</span>
-            <el-select :value="group.periodicId" size="small" placeholder="选择对应报告" @change="setReport(group.core.id, $event)">
+            <el-select :value="group.periodicId" :clearable="group.workflow === 'summary'" size="small" placeholder="选择对应报告" @change="setReport(group.core.id, $event)">
               <el-option v-for="doc in group.reportOptions" :key="doc.id" :label="documentOption(doc)" :value="doc.id" />
             </el-select>
             <small v-if="group.dateMismatch" class="batch-match-note">{{ group.dateMismatchMessage }}</small>
-            <small v-else-if="!group.periodicId" class="batch-match-note">{{ group.reportMatchMessage }}</small>
+            <small v-else-if="!group.periodicId && group.workflow === 'investment'" class="batch-match-note">{{ group.reportMatchMessage }}</small>
           </label>
           <label v-if="group.workflow === 'summary'"><span>补充招募说明书</span>
             <el-select :value="group.prospectusId" clearable size="small" placeholder="可选" @change="setSupplement(group.core.id, $event)">
               <el-option v-for="doc in group.prospectusOptions" :key="doc.id" :label="documentOption(doc)" :value="doc.id" />
+            </el-select>
+          </label>
+          <label v-if="group.workflow === 'summary'"><span>上一期产品资料概要</span>
+            <el-select :value="group.previousSummaryId" clearable size="small" placeholder="可选（核对 T-2 及以前业绩）" @change="setPreviousSummary(group.core.id, $event)">
+              <el-option v-for="doc in group.previousSummaryOptions" :key="doc.id" :label="documentOption(doc)" :value="doc.id" />
             </el-select>
           </label>
           <label v-else-if="group.workflow === 'investment'"><span>历年业绩补充报告（可选）</span>
@@ -108,10 +113,15 @@
             </el-select>
             <small v-if="group.historicalNote" class="batch-match-note">{{ group.historicalNote }}</small>
           </label>
+          <label v-if="group.workflow === 'summary'"><span>补充定期报告</span>
+            <el-select :value="group.additionalReportIds" multiple clearable collapse-tags size="small" placeholder="选择其他季报或年报" @change="$set(additionalAssignments, group.core.id, $event)">
+              <el-option v-for="doc in group.additionalOptions" :key="doc.id" :label="documentOption(doc)" :value="doc.id" />
+            </el-select>
+          </label>
         </div>
       </article>
 
-      <el-alert v-if="incompleteCount" :title="incompleteCount + ' 组缺少定期报告、基金身份不匹配或日期条件不符，这些组不会创建。可先创建已配齐的任务。'" type="warning" :closable="false" show-icon class="batch-missing-alert" />
+      <el-alert v-if="incompleteCount" :title="incompleteCount + ' 组文件配对未通过检查。可先创建其余任务。'" type="warning" :closable="false" show-icon class="batch-missing-alert" />
       <div class="batch-submit-row">
         <span>将创建 {{ selectedReadyGroups.length }} 个核对任务</span>
         <el-button type="primary" :loading="submitting" :disabled="!selectedReadyGroups.length" @click="submitGroups">
@@ -137,8 +147,8 @@ export default {
   data() {
     return {
       files: [], documents: [], batchId: "", roles: {}, removedFileIds: {}, removedGroupIds: {}, aiMatches: {}, reportAssignments: {}, reportTouched: {}, selectedGroupIds: [],
-      supplementAssignments: {}, supplementTouched: {}, historicalAssignments: {}, historicalTouched: {}, scanning: false, submitting: false, error: "",
-      roleOptions: ROLE_OPTIONS,
+      supplementAssignments: {}, supplementTouched: {}, previousSummaryAssignments: {}, previousSummaryTouched: {}, historicalAssignments: {}, historicalTouched: {}, scanning: false, submitting: false, error: "",
+      roleOptions: ROLE_OPTIONS, additionalAssignments: {},
     };
   },
   computed: {
@@ -147,6 +157,7 @@ export default {
     groups() {
       const reports = this.documents.filter((doc) => this.roleFor(doc) === "periodic_report");
       const prospectuses = this.documents.filter((doc) => this.roleFor(doc) === "prospectus");
+      const summaries = this.documents.filter((doc) => this.roleFor(doc) === "product_summary");
       return this.documents.filter((doc) => ["prospectus", "product_summary"].includes(this.roleFor(doc)) && !this.removedGroupIds[doc.id]).map((core) => {
         const coreRole = this.roleFor(core);
         const workflow = coreRole === "prospectus" ? "investment" : "summary";
@@ -185,6 +196,10 @@ export default {
         const localRecommendation = this.recommendReport(core, matchingReports);
         const recommendedReportId = localRecommendation || (aiReport && aiReport.id) || "";
         const periodicId = this.reportTouched[core.id] ? (this.reportAssignments[core.id] || "") : recommendedReportId;
+        const additionalOptions = workflow === "summary" ? matchingReports.filter((doc) => doc.id !== periodicId) : [];
+        const additionalReportIds = (this.additionalAssignments[core.id] || additionalOptions
+          .filter((doc) => this.summaryReportEligible(coreDate, doc)).map((doc) => doc.id))
+          .filter((id) => additionalOptions.some((doc) => doc.id === id)).slice(0, 20);
         const datedReports = workflow === "investment"
           ? matchingReports.filter((report) => this.intervalDate(report.date_interval))
           : matchingReports.filter((report) => this.reportSendDate(report) || this.intervalDate(report.date_interval));
@@ -206,6 +221,17 @@ export default {
         const prospectusOptions = matchingProspectuses.length ? matchingProspectuses : prospectuses.filter((item) => item.id !== core.id);
         const recommendedProspectus = matchingProspectuses.length === 1 ? matchingProspectuses[0].id : "";
         const prospectusId = this.supplementTouched[core.id] ? (this.supplementAssignments[core.id] || "") : recommendedProspectus;
+        const otherSummaries = workflow === "summary"
+          ? summaries.filter((doc) => doc.id !== core.id && (!coreDate || !this.intervalDate(doc.date_interval) || this.intervalDate(doc.date_interval) < coreDate))
+              .sort((left, right) => (this.intervalDate(right.date_interval) || "").localeCompare(this.intervalDate(left.date_interval) || ""))
+          : [];
+        const sameFundOlderSummaries = otherSummaries.filter((doc) => this.sameFund(core, doc) && this.sameShareClass(core, doc));
+        const previousSummaryOptions = sameFundOlderSummaries.length ? sameFundOlderSummaries : otherSummaries;
+        const strictOlderSameFund = sameFundOlderSummaries.filter((doc) => coreDate && this.intervalDate(doc.date_interval) && this.intervalDate(doc.date_interval) < coreDate);
+        const recommendedPreviousSummaryId = strictOlderSameFund.length ? strictOlderSameFund[0].id : "";
+        const previousSummaryId = workflow === "summary"
+          ? (this.previousSummaryTouched[core.id] ? (this.previousSummaryAssignments[core.id] || "") : recommendedPreviousSummaryId)
+          : "";
         const periodic = reports.find((item) => item.id === periodicId);
         const periodicPeriod = this.reportPeriodEnd(periodic);
         const historicalOptions = (matchingReports.length ? matchingReports : reports).filter((item) => item.id !== periodicId);
@@ -262,16 +288,18 @@ export default {
         return {
           core, coreRole, workflow,
           periodicId, recommendedReportId, localRecommendation, reportOptions, reportMatchMessage, prospectusId, prospectusOptions,
+          previousSummaryId, previousSummaryOptions,
           historicalIds, historicalOptions, historicalNote, identityMismatch, dateMismatch, dateMismatchMessage,
+          additionalReportIds, additionalOptions,
         };
       });
     },
-    readyGroups() { return this.groups.filter((group) => group.periodicId && !group.identityMismatch && !group.dateMismatch); },
+    readyGroups() { return this.groups.filter((group) => (group.workflow === "summary" || group.periodicId) && !group.identityMismatch && !group.dateMismatch); },
     selectedReadyGroups() {
       const selected = new Set(this.selectedGroupIds);
       return this.readyGroups.filter((group) => selected.has(group.core.id));
     },
-    incompleteCount() { return this.groups.filter((group) => !group.periodicId || group.identityMismatch || group.dateMismatch).length; },
+    incompleteCount() { return this.groups.length - this.readyGroups.length; },
   },
   methods: {
     roleFor(doc) { return this.roles[doc.id] || doc.role || "unknown"; },
@@ -328,6 +356,10 @@ export default {
       const leftName = this.normalizeFund(left.fund_name), rightName = this.normalizeFund(right.fund_name);
       return !!(leftName && rightName && leftName === rightName);
     },
+    sameShareClass(left, right) {
+      if (left.share_class && right.share_class) return left.share_class === right.share_class;
+      return true;
+    },
     documentOption(doc) {
       const identity = doc.fund_name || (doc.fund_code ? "代码 " + doc.fund_code : "名称未识别");
       const subtype = doc.report_subtype ? "（" + this.reportSubtypeLabel(doc.report_subtype) + "）" : "";
@@ -362,6 +394,7 @@ export default {
       this.$delete(this.removedGroupIds, id);
       this.$delete(this.roles, id);
       this.reportAssignments = {}; this.reportTouched = {}; this.supplementAssignments = {}; this.supplementTouched = {};
+      this.previousSummaryAssignments = {}; this.previousSummaryTouched = {};
       this.historicalAssignments = {}; this.historicalTouched = {};
       this.aiMatches = {};
       this.selectedGroupIds = this.selectedGroupIds.filter((groupId) => groupId !== id);
@@ -370,13 +403,17 @@ export default {
       this.$set(this.removedGroupIds, coreId, true);
       this.selectedGroupIds = this.selectedGroupIds.filter((groupId) => groupId !== coreId);
     },
+    defaultSelectedGroupIds() {
+      const usedAsPrevious = new Set(this.readyGroups.map((group) => group.previousSummaryId).filter(Boolean));
+      return this.readyGroups.filter((group) => !usedAsPrevious.has(group.core.id)).map((group) => group.core.id);
+    },
     setRole(id, role) {
       this.$set(this.roles, id, role);
       this.$delete(this.removedGroupIds, id);
-      this.reportTouched = {}; this.supplementTouched = {}; this.historicalTouched = {};
+      this.reportTouched = {}; this.supplementTouched = {}; this.previousSummaryTouched = {}; this.historicalTouched = {};
       this.aiMatches = {};
       this.$nextTick(() => {
-        this.selectedGroupIds = this.readyGroups.map((group) => group.core.id);
+        this.selectedGroupIds = this.defaultSelectedGroupIds();
       });
     },
     setReport(coreId, fileId) {
@@ -400,6 +437,7 @@ export default {
       this.selectedGroupIds = Array.from(selected);
     },
     setSupplement(coreId, fileId) { this.$set(this.supplementAssignments, coreId, fileId); this.$set(this.supplementTouched, coreId, true); },
+    setPreviousSummary(coreId, fileId) { this.$set(this.previousSummaryAssignments, coreId, fileId); this.$set(this.previousSummaryTouched, coreId, true); },
     setHistoricalReports(coreId, fileIds) { this.$set(this.historicalAssignments, coreId, Array.isArray(fileIds) ? fileIds : []); this.$set(this.historicalTouched, coreId, true); },
     async scanFiles() {
       if (!this.files.length || this.scanning) return;
@@ -419,8 +457,9 @@ export default {
         this.roles = {};
         this.reportAssignments = {}; this.reportTouched = {};
         this.supplementAssignments = {}; this.supplementTouched = {};
+        this.previousSummaryAssignments = {}; this.previousSummaryTouched = {};
         this.historicalAssignments = {}; this.historicalTouched = {};
-        this.selectedGroupIds = this.readyGroups.map((group) => group.core.id);
+        this.selectedGroupIds = this.defaultSelectedGroupIds();
       } catch (error) {
         const detail = error.response && error.response.data && error.response.data.detail;
         this.error = typeof detail === "string" ? detail : "识别文件失败，请检查 PDF 后重试。";
@@ -434,9 +473,11 @@ export default {
       const groups = this.selectedReadyGroups.map((group) => ({
         workflow: group.workflow,
         core_file_id: group.core.id,
-        periodic_file_id: group.periodicId,
+        periodic_file_id: group.periodicId || null,
         prospectus_file_id: group.workflow === "summary" ? group.prospectusId || null : null,
+        previous_summary_file_id: group.workflow === "summary" ? group.previousSummaryId || null : null,
         historical_file_ids: group.workflow === "investment" ? (group.historicalIds || []) : [],
+        additional_report_file_ids: group.additionalReportIds,
       }));
       try {
         const response = await axios.post("/api/intake/submit", { batch_id: this.batchId, roles, groups });

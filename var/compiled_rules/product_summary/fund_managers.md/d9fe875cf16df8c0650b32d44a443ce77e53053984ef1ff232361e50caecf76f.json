@@ -1,0 +1,106 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "fund_managers.md",
+    "stable_rule_id": "fund_managers"
+  },
+  "source_sha256": "d9fe875cf16df8c0650b32d44a443ce77e53053984ef1ff232361e50caecf76f",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:39:23+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "fund_managers",
+    "rule_scope": "product_summary",
+    "display_title": "基金经理",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "在产品资料概要中查找列示的基金经理或基金经理小组成员，并核对其人员身份及与本基金的关系。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金经理（或基金经理小组）及基金经理助理的简介",
+          "基金经理（或基金经理小组）简介",
+          "基金经理及其助理简介",
+          "基金经理明细",
+          "基金经理简介",
+          "基金管理人及基金经理情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "基金经理或基金经理小组成员姓名及身份",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "both_documents",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "产品资料概要列示的基金经理或基金经理小组成员与适用定期报告披露的本基金经理名单及人员关系",
+      "scope_conditions": [
+        "比较范围为目标产品资料概要列示的基金经理或基金经理小组成员与适用定期报告披露的本基金经理名单。",
+        "结合人员身份、任职状态、任职区间、报告期间人员变动及相应生效时点判断。",
+        "不因报告截止日早于概要编制日就自动待确认；该结论不证明报告期后从未发生人员变更。"
+      ],
+      "context_checks": [
+        {
+          "label": "定期报告送出日期不晚于产品资料概要编制日期",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.sent_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "fund_manager_disclosure",
+          "label": "基金经理或基金经理小组成员名单及任职状态",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "产品资料概要中基金经理披露的原文及所在章节。",
+      "适用定期报告中基金经理简介、基金经理小组简介或基金经理明细的原文及所在章节。",
+      "定期报告送出日期与产品资料概要编制日期。",
+      "报告期间人员变动、离任、继任、任职区间等原文证据。",
+      "不能仅凭姓名关键词命中确认一致，需核对完整身份、人员关系及任职状态。"
+    ],
+    "review_conditions": [
+      "需确认产品资料概要列示的基金经理或小组成员与定期报告披露名单在人员身份、任职状态、任职区间及报告期间人员变动方面不存在未解释冲突；存在离任、继任、任职区间或名单差异时，应结合相应生效时点判断。",
+      "定期报告须为适用该基金及该指标的报告类型，且其披露内容在概要编制时点已经可用；不得使用招募说明书或其他未列明文件自动补充。",
+      "若来源未完整检索或原文证据不能核实身份、名单或任职状态，保留待复核并说明缺少证据。"
+    ]
+  }
+}

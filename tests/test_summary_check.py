@@ -13,6 +13,7 @@ from app.summary_check import (
     _primary_lookup_reference,
     _shared_context,
     _context_plan,
+    _complete_context_batch,
     _heading_info,
     build_document_source_catalogue,
     build_source_catalogue,
@@ -77,6 +78,17 @@ def test_context_planning_respects_budget_and_reports_full_coverage():
     assert plan["source_count"] == len(sources)
     assert {source["source_id"] for source in sent} == {source["source_id"] for source in sources}
     assert all(len(json.dumps(batch, ensure_ascii=False)) <= 16_000 for batch in plan["batches"])
+
+
+def test_full_context_review_requires_every_batch_without_skipped_structure():
+    plan = {"coverage_complete": True, "skipped_units": [], "skipped_structure_hints": [],
+            "batches": [{"candidates": [{"source_id": "a"}], "logical_units": [{"unit_id": "one"}]},
+                        {"candidates": [{"source_id": "b"}], "logical_units": [{"unit_id": "two"}]}]}
+    merged = _complete_context_batch(plan)
+    assert [source["source_id"] for source in merged["candidates"]] == ["a", "b"]
+    assert [unit["unit_id"] for unit in merged["logical_units"]] == ["one", "two"]
+    assert _complete_context_batch({**plan, "coverage_complete": False}) is None
+    assert _complete_context_batch({**plan, "skipped_structure_hints": [{"reason": "too_large"}]}) is None
 
 
 def test_fallback_context_includes_verified_target_evidence_as_addressable_sources():
@@ -972,6 +984,38 @@ def test_compiled_exchange_names_plan_accepts_merged_periodic_short_names():
         target_fields={"exchange_names": "场内简称：SZ50ETF；扩位证券简称：上证 50ETF 易方达"},
         reference_fields={"exchange_names": "场内简称：SZ50ETF、沪深 300ETF"},
     ) == "MISMATCH"
+    assert _compare_by_execution_plan(
+        rule,
+        "场内简称：纳斯达克ETF",
+        "场内简称：纳斯达克ETF",
+        "MATCH",
+        target_fields={"exchange_names": "场内简称：纳斯达克ETF"},
+        reference_fields={"exchange_names": "场内简称：纳斯达克ETF"},
+    ) == "MATCH"
+
+
+def test_compare_declared_field_semantic_guards_identical_normalized_text_from_mismatch():
+    from app.comparison import compare_declared_field
+
+    field = {"field": "benchmark", "operation": "semantic", "required": True}
+    assert compare_declared_field(
+        field,
+        {"raw_text": "95%×上证180 指数收益率+5%×商业银行税后活期存款利率"},
+        {"raw_text": "95%×上证180指数收益率+5%×商业银行税后活期存款利率"},
+        semantic_status="MISMATCH",
+    ) == "MATCH"
+    assert compare_declared_field(
+        field,
+        {"raw_text": "95%×上证180指数收益率+5%×活期存款利率"},
+        {"raw_text": "95%×沪深300指数收益率+5%×活期存款利率"},
+        semantic_status="MISMATCH",
+    ) == "MISMATCH"
+    assert compare_declared_field(
+        field,
+        {"raw_text": "95%×上证180 指数收益率"},
+        {"raw_text": "95%×上证180 指数收益率"},
+        semantic_status="UNRESOLVED",
+    ) == "UNRESOLVED"
 
 
 def test_compiled_annual_nav_performance_chart_marks_extra_right_years_unresolved_with_reason():
@@ -1333,3 +1377,179 @@ def test_summary_year_key_normalization_and_ten_year_vs_five_year_match():
         target_fields=target_fields,
         reference_fields=reference_with_2025,
     ) == "UNRESOLVED"
+
+
+def test_complete_context_batch_re_review_handles_confirm_conflict_unverified_and_budget(monkeypatch):
+    import asyncio as _asyncio
+    from app import summary_check
+    from app.reason_summary import summarize_reason
+
+    _, rules = load_markdown_rules(require_execution_plans=True)
+    fm_rule = next(item for item in rules if item["item_id"] == "fund_managers")
+    mini_snapshot = {
+        "scope": "product_summary",
+        "rules_version": "test",
+        "rule_config": {"version": "test", "groups": [{"group_id": "basic_info", "label": "基本信息", "items": ["fund_managers"]}]},
+        "rules": [fm_rule],
+    }
+
+    def run_scenario(mode: str, *, tiny_budget: bool = False):
+        if tiny_budget:
+            monkeypatch.setattr(summary_check, "MODEL_PAYLOAD_CHARACTERS", 20_000)
+
+        documents = {
+            "product_summary": {
+                "filename": "summary.pdf",
+                "metadata": {"fund_code": "040009", "fund_name": "测试基金", "compiled_date": "2025-12-15"},
+            },
+            "periodic_report": {
+                "filename": "q3.pdf",
+                "metadata": {"fund_code": "040009", "fund_name": "测试基金", "report_subtype": "quarterly",
+                             "period_end": "2025-09-30", "sent_date": "2025-10-28"},
+            },
+        }
+        pad = "。".join(["本基金严格遵守合同约定开展债券投资运作及风险管理"] * 22)
+        sum_src = [
+            {"source_id": "s1", "document_role": "product_summary", "page": 1, "section_id": "sec1",
+             "section_path": ["产品概况"], "raw_text": "基金经理：贺涛", "row_text": "基金经理：贺涛", "bbox": [10, 10, 100, 20]},
+        ]
+        # Build enough primary sources so _context_plan splits into >= 2 batches!
+        pri_src = [
+            {"source_id": "p1", "document_role": "periodic_report", "page": 5, "section_id": "psec",
+             "section_path": ["基金产品概况", "基金基本情况"], "raw_text": "基金经理：贺涛", "row_text": "基金经理：贺涛", "bbox": [10, 10, 100, 20]},
+        ]
+        for idx in range(2, 30):
+            raw = f"第{idx}段：基金经理简介与兼任说明（张三于2025年9月任职）：{pad}" if idx == 20 else f"第{idx}段：{pad}"
+            pri_src.append({
+                "source_id": f"p{idx}", "document_role": "periodic_report", "page": 6, "section_id": "psec",
+                "section_path": ["主要人员情况", "基金经理简介"], "raw_text": raw, "row_text": raw, "bbox": [10, 20 + idx, 300, 30 + idx],
+            })
+        catalogues = {
+            "product_summary": {
+                "role": "product_summary", "filename": "summary.pdf", "page_count": 1, "page_dimensions": [],
+                "source_count": len(sum_src), "chapters": [{"section_id": "sec1", "section_path": ["产品概况"], "pages": [1]}],
+                "pages": [{"page": 1, "sources": sum_src}],
+            },
+            "periodic_report": {
+                "role": "periodic_report", "filename": "q3.pdf", "page_count": 6, "page_dimensions": [],
+                "source_count": len(pri_src),
+                "chapters": [{"section_id": "psec", "section_path": ["主要人员情况", "基金经理简介"], "pages": [5, 6]}],
+                "pages": [{"page": 5, "sources": [pri_src[0]]}, {"page": 6, "sources": pri_src[1:]}],
+            },
+        }
+        calls = []
+
+        class ScenarioProvider:
+            async def generate_text(self, system, prompt):
+                if "字段与证据包" not in prompt:
+                    return json.dumps({"items": []})
+                payload_json = prompt.split("字段与证据包：\n", 1)[1]
+                payload = json.loads(payload_json)
+                if isinstance(payload, dict) and "context_pool" in payload:
+                    req = payload["items"][0]
+                    pool_sources = payload["context_pool"]["sources"]
+                    pri_ids = set(req["primary_candidates"])
+                    sum_ids = set(req["summary_candidates"])
+                else:
+                    req = payload[0]
+                    pri_ids = {s["source_id"] for s in req["primary_candidates"]}
+                    sum_ids = {s["source_id"] for s in req["summary_candidates"]}
+                    pool_sources = {
+                        s["source_id"]: s
+                        for s in [*req["primary_candidates"], *req["summary_candidates"]]
+                    }
+                find_id = lambda ids, needle: next(
+                    sid for sid in ids if needle in str((pool_sources.get(sid) or {}).get("raw_text") or "")
+                )
+                s_hetao = (
+                    find_id(sum_ids, "贺涛")
+                    if sum_ids
+                    else ((req.get("verified_target") or {}).get("source_ids") or ["S1"])[0]
+                )
+                r_hetao = find_id(pri_ids, "贺涛")
+                rc_clear = [
+                    {"condition_index": i, "status": "CLEAR", "source_ids": [r_hetao], "metadata_refs": [], "reason": "条件满足。"}
+                    for i in range(len(req["execution_plan"]["review_conditions"]))
+                ]
+                calls.append({"round": req["context_round"], "pri_count": len(pri_ids),
+                              "verified_pri": req.get("verified_primary_reference"),
+                              "complete_review": req.get("complete_primary_review")})
+                if req["context_round"] == 1:
+                    return json.dumps({"items": [{
+                        "item_id": "fund_managers",
+                        "summary_value": "贺涛",
+                        "summary_source_ids": [s_hetao],
+                        "references": [{
+                            "role": "periodic_report", "status": "MATCH", "applicability_status": "CONFIRMED",
+                            "coverage_status": "PARTIAL", "uncovered_aspects": ["后续批次"],
+                            "review_condition_assessments": rc_clear, "value": "贺涛", "source_ids": [r_hetao],
+                            "reason": "当前分包显示为贺涛，其余分包未查。",
+                        }],
+                        "reason": "当前分包显示一致。",
+                    }]}, ensure_ascii=False)
+                # Round 2 complete review
+                assert len(pri_ids) == 29
+                r_zhangsan = find_id(pri_ids, "张三")
+                assert req.get("verified_primary_reference") is None
+                if mode == "confirm":
+                    return json.dumps({"items": [{
+                        "item_id": "fund_managers", "summary_value": "贺涛", "summary_source_ids": [s_hetao],
+                        "references": [{
+                            "role": "periodic_report", "status": "MATCH", "applicability_status": "CONFIRMED",
+                            "coverage_status": "COMPLETE", "uncovered_aspects": [],
+                            "review_condition_assessments": rc_clear, "value": "贺涛", "source_ids": [r_hetao],
+                            "reason": "完整来源核实基金经理均为贺涛。",
+                        }],
+                        "reason": "双方原文及引用已核验，并按规则声明的比较口径判定一致。",
+                    }]}, ensure_ascii=False)
+                if mode == "conflict":
+                    return json.dumps({"items": [{
+                        "item_id": "fund_managers", "summary_value": "贺涛", "summary_source_ids": [s_hetao],
+                        "references": [{
+                            "role": "periodic_report", "status": "MISMATCH", "applicability_status": "CONFIRMED",
+                            "coverage_status": "COMPLETE", "uncovered_aspects": [],
+                            "review_condition_assessments": rc_clear, "value": "贺涛、张三",
+                            "source_ids": [r_hetao, r_zhangsan],
+                            "reason": "季报后半段另披露基金经理张三任职，与概要仅列示贺涛存在差异。",
+                        }],
+                        "reason": "季报后半段另披露基金经理张三任职，与概要仅列示贺涛存在差异。",
+                    }]}, ensure_ascii=False)
+                # mode == "unverified"
+                return json.dumps({"items": [{
+                    "item_id": "fund_managers", "summary_value": "贺涛", "summary_source_ids": [s_hetao],
+                    "references": [{
+                        "role": "periodic_report", "status": "MATCH", "applicability_status": "CONFIRMED",
+                        "coverage_status": "COMPLETE", "uncovered_aspects": [],
+                        "review_condition_assessments": rc_clear, "value": "伪造人名", "source_ids": ["bad-id"],
+                        "reason": "幻觉引用。",
+                    }],
+                    "reason": "幻觉引用。",
+                }]}, ensure_ascii=False)
+
+        res = _asyncio.run(compare_product_summary(
+            documents=documents, provider=ScenarioProvider(),
+            source_catalogues=catalogues, rule_snapshot=mini_snapshot,
+        ))
+        return res["items"][0], calls
+
+    item_ok, calls_ok = run_scenario("confirm")
+    assert len(calls_ok) == 2 and calls_ok[1]["complete_review"] is True
+    assert item_ok["status"] == "MATCH"
+    assert item_ok["short_reason"] == "双方披露一致。"
+    assert [s["source_id"] for s in item_ok["reference"]["evidence"]] == ["p1"]
+
+    item_conflict, calls_conf = run_scenario("conflict")
+    assert len(calls_conf) == 2
+    assert item_conflict["status"] == "MISMATCH"
+    assert "张三" in (item_conflict["reference"]["raw_text"] or "")
+    assert "差异" in item_conflict["reason"]
+    assert item_conflict["short_reason"] == item_conflict["reason"]
+
+    item_unv, _ = run_scenario("unverified")
+    assert item_unv["status"] == "UNRESOLVED"
+    assert [s["source_id"] for s in item_unv["references"]["periodic_report"]["evidence"]] == ["p1"]
+
+    item_budget, calls_budget = run_scenario("confirm", tiny_budget=True)
+    # Round 2 complete review exceeds tiny_budget -> must stay UNRESOLVED rather than MATCH.
+    assert item_budget["status"] == "UNRESOLVED"
+    assert summarize_reason("双方原文及引用已核验，并按规则声明的比较口径判定一致。（补充招募说明书：规则声明的来源切换条件尚未满足。）") == "双方披露一致。"

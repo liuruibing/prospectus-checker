@@ -32,6 +32,22 @@ class TaskAuditStore:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
         self._lock = RLock()
+        self._summary_cache: dict[str, dict[str, Any]] | None = None
+        self._summary_root_mtime_ns: int | None = None
+
+    def _root_mtime_ns(self) -> int | None:
+        try:
+            return self.root.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _set_cached_summary(self, task_id: str, summary: dict[str, Any]) -> None:
+        if self._summary_cache is not None:
+            clean = dict(summary)
+            clean.pop("_summary_version", None)
+            if clean.get("job_id"):
+                self._summary_cache[task_id] = clean
+            self._summary_root_mtime_ns = self._root_mtime_ns()
 
     def task_dir(self, task_id: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", task_id):
@@ -75,13 +91,17 @@ class TaskAuditStore:
             }
             _atomic_json(directory / "metadata.json", metadata)
             _atomic_json(directory / "job.json", job)
-            _atomic_json(directory / "summary.json", self.summarize(job, metadata))
+            summary = self.summarize(job, metadata)
+            _atomic_json(directory / "summary.json", summary)
+            self._set_cached_summary(task_id, summary)
         self.record_event(task_id, "task_created", {"status": job.get("status"), "stage": job.get("stage")})
 
     def save_job(self, task_id: str, job: dict[str, Any]) -> None:
         with self._lock:
             _atomic_json(self.task_dir(task_id) / "job.json", job)
-            _atomic_json(self.task_dir(task_id) / "summary.json", self.summarize(job))
+            summary = self.summarize(job)
+            _atomic_json(self.task_dir(task_id) / "summary.json", summary)
+            self._set_cached_summary(task_id, summary)
 
     def summarize(self, job: dict[str, Any], metadata: dict | None = None) -> dict:
         fields = ("job_id", "run_id", "workflow_id", "historical", "status", "stage", "message", "created_at", "started_at", "updated_at", "completed_at", "steps", "error")
@@ -105,8 +125,8 @@ class TaskAuditStore:
             if document.get("filename"):
                 names[role] = document["filename"]
         document_dates = {}
-        document_roles = ["prospectus", "periodic_report", "product_summary"]
-        document_roles.extend(role for role in names if role.startswith("historical_report_"))
+        document_roles = ["prospectus", "periodic_report", "product_summary", "previous_product_summary"]
+        document_roles.extend(role for role in names if role.startswith(("historical_report_", "summary_report_")))
         for role in dict.fromkeys(document_roles):
             preflight_info = preflight.get(role) or (preflight.get("documents") or {}).get(role) or {}
             document_info = (documents.get(role) or {}).get("document_info") or {}
@@ -116,7 +136,7 @@ class TaskAuditStore:
                 or preflight_info.get("date_interval")
                 or document_info.get("date_interval")
             )
-            if not isinstance(interval, dict) and (role == "periodic_report" or role.startswith("historical_report_")):
+            if not isinstance(interval, dict) and (role == "periodic_report" or role.startswith(("historical_report_", "summary_report_"))):
                 period_end = document_info.get("period_end")
                 if period_end:
                     interval = {"start": period_end, "end": period_end}
@@ -153,23 +173,29 @@ class TaskAuditStore:
         return summary
 
     def job_summaries(self) -> list[dict[str, Any]]:
-        summaries = []
-        for job_path in self.root.glob("*/job.json"):
-            summary_path = job_path.with_name("summary.json")
-            try:
-                if summary_path.exists() and summary_path.stat().st_mtime_ns >= job_path.stat().st_mtime_ns:
-                    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                else:
-                    summary = {}
-                if summary.get("_summary_version") != self.SUMMARY_VERSION:
-                    summary = self.summarize(json.loads(job_path.read_text(encoding="utf-8")))
-                    with self._lock:
-                        _atomic_json(summary_path, summary)
-                if summary.get("job_id"):
-                    summary.pop("_summary_version", None)
-                    summaries.append(summary)
-            except (OSError, ValueError, TypeError, AttributeError):
-                continue
+        with self._lock:
+            root_mtime_ns = self._root_mtime_ns()
+            if self._summary_cache is None or self._summary_root_mtime_ns != root_mtime_ns:
+                cache: dict[str, dict[str, Any]] = {}
+                if self.root.exists():
+                    for job_path in self.root.glob("*/job.json"):
+                        summary_path = job_path.with_name("summary.json")
+                        try:
+                            if summary_path.exists() and summary_path.stat().st_mtime_ns >= job_path.stat().st_mtime_ns:
+                                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                            else:
+                                summary = {}
+                            if summary.get("_summary_version") != self.SUMMARY_VERSION:
+                                summary = self.summarize(json.loads(job_path.read_text(encoding="utf-8")))
+                                _atomic_json(summary_path, summary)
+                            if summary.get("job_id"):
+                                summary.pop("_summary_version", None)
+                                cache[job_path.parent.name] = summary
+                        except (OSError, ValueError, TypeError, AttributeError):
+                            continue
+                self._summary_cache = cache
+                self._summary_root_mtime_ns = self._root_mtime_ns()
+            summaries = [dict(item) for item in self._summary_cache.values()]
         return sorted(summaries, key=lambda job: (str(job.get("created_at") or ""), job["job_id"]), reverse=True)
 
     def record_event(self, task_id: str, event: str, details: dict[str, Any] | None = None) -> None:
@@ -221,20 +247,20 @@ class TaskAuditStore:
             if not directory.exists():
                 return False
             shutil.rmtree(directory)
+            if self._summary_cache is not None:
+                self._summary_cache.pop(task_id, None)
+                self._summary_root_mtime_ns = self._root_mtime_ns()
             return True
 
     def recent_jobs(self, limit: int) -> list[dict[str, Any]]:
-        if not self.root.exists():
+        if limit <= 0 or not self.root.exists():
             return []
         jobs = []
-        for path in self.root.glob("*/job.json"):
-            try:
-                job = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            jobs.append(job)
-        jobs.sort(key=lambda job: str(job.get("created_at") or ""), reverse=True)
-        return jobs[:limit]
+        for summary in self.job_summaries()[:limit]:
+            job = self.load_job(str(summary["job_id"]))
+            if job is not None:
+                jobs.append(job)
+        return jobs
 
     def task_trace(self, task_id: str) -> dict[str, Any] | None:
         directory = self.task_dir(task_id)

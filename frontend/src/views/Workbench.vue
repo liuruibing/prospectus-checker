@@ -136,7 +136,8 @@
                       <button type="button" class="draft-exception-button" @click="draftException(item.difference)">草拟例外</button>
                     </div>
                   </div>
-                  <p v-if="section.modules[0].module.review_message || !section.modules[0].visibleDifferences.length" class="module-empty">{{ section.modules[0].module.review_message || (section.modules[0].module.status === 'MATCH' ? '本章节核对一致。' : moduleMessage(section.modules[0].module)) }}</p>
+                  <p v-if="section.modules[0].module.review_message || !section.modules[0].visibleDifferences.length" class="module-empty">{{ shortReason(section.modules[0].module.review_message || (section.modules[0].module.status === 'MATCH' ? '本章节核对一致。' : moduleMessage(section.modules[0].module))) }}</p>
+                  <details v-if="section.modules[0].module.review_message && shortReason(section.modules[0].module.review_message) !== section.modules[0].module.review_message" class="reason-details"><summary>查看完整依据</summary><p>{{ section.modules[0].module.review_message }}</p></details>
                 </template>
                 <template v-else>
                   <div
@@ -177,7 +178,8 @@
                           <button type="button" class="draft-exception-button" @click="draftException(item.difference)">草拟例外</button>
                         </div>
                       </div>
-                      <p v-if="group.module.review_message || !group.visibleDifferences.length" class="module-empty">{{ group.module.review_message || (group.module.status === 'MATCH' ? '本章节核对一致。' : moduleMessage(group.module)) }}</p>
+                      <p v-if="group.module.review_message || !group.visibleDifferences.length" class="module-empty">{{ shortReason(group.module.review_message || (group.module.status === 'MATCH' ? '本章节核对一致。' : moduleMessage(group.module))) }}</p>
+                      <details v-if="group.module.review_message && shortReason(group.module.review_message) !== group.module.review_message" class="reason-details"><summary>查看完整依据</summary><p>{{ group.module.review_message }}</p></details>
                     </div>
                   </div>
                 </template>
@@ -225,6 +227,7 @@
 
 <script>
 import axios from "axios";
+import { shortReason } from "../reason-text";
 import AppTopbar from "../components/AppTopbar.vue";
 import PdfViewer from "../components/PdfViewer.vue";
 import UploadDialog from "../components/UploadDialog.vue";
@@ -434,6 +437,7 @@ export default {
     if (this.elapsedTimer) window.clearInterval(this.elapsedTimer);
   },
   methods: {
+    shortReason,
     async loadTask(silent) {
       const taskId = this.$route.params.taskId;
       if (!taskId) return;

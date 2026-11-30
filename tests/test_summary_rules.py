@@ -92,3 +92,35 @@ def test_multi_field_summary_comparison_uses_model_only_for_text_semantics():
     assert _compare_by_execution_plan(rule, "", "", "UNRESOLVED") == "UNRESOLVED"
     rule["execution_plan"]["comparison"]["fields"][0]["operation"] = "decimal"
     assert _compare_by_execution_plan(rule, "", "", "MATCH") == "UNRESOLVED"
+
+
+def test_rule_store_surfaces_execution_mode_badges_for_product_summary():
+    from fastapi.testclient import TestClient
+    import app.main as main
+    from app.rule_store import get_rule, list_rules
+
+    listed = {(r["scope"], r["filename"]): r for r in list_rules()}
+    assert listed[("product_summary", "management_fee.md")]["execution_mode"] == "fee_api"
+    assert listed[("product_summary", "management_fee.md")]["execution_badge"] == "接口核对"
+    assert listed[("product_summary", "management_fee.md")]["editable"] is False
+    assert listed[("product_summary", "annual_nav_performance_chart.md")]["execution_mode"] == "dedicated_performance"
+    assert listed[("product_summary", "annual_nav_performance_chart.md")]["execution_badge"] == "专项对账"
+    assert listed[("product_summary", "annual_nav_performance_chart.md")]["editable"] is False
+    assert listed[("product_summary", "asset_allocation_chart.md")]["execution_mode"] == "routed_portfolio"
+    assert listed[("product_summary", "asset_allocation_chart.md")]["execution_badge"] == "季报路由"
+    assert listed[("product_summary", "asset_allocation_chart.md")]["editable"] is False
+    assert listed[("product_summary", "fund_managers.md")]["execution_mode"] == "rule_driven"
+    assert listed[("product_summary", "fund_managers.md")]["execution_badge"] == ""
+    assert listed[("product_summary", "fund_managers.md")]["editable"] is True
+    detail = get_rule("product_summary", "management_fee.md")
+    assert detail["execution_mode"] == "fee_api"
+    assert detail["editable"] is False
+    assert detail["execution_notice"]
+
+    with TestClient(main.app) as client:
+        resp = client.put("/api/rules/product_summary/management_fee.md", json={
+            "content": detail["content"],
+            "expected_sha256": detail["sha256"],
+        })
+        assert resp.status_code == 403
+        assert "不支持在线编辑" in resp.json()["detail"]

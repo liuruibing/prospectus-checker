@@ -1,0 +1,111 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "exchange_names.md",
+    "stable_rule_id": "exchange_names"
+  },
+  "source_sha256": "67f278807f8adacfe483a9a32981c637dd5362458223e3da8e8a67872c019af0",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:38:53+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "exchange_names",
+    "rule_scope": "product_summary",
+    "display_title": "场内简称与扩位证券简称",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "在产品资料概要中定位并提取“场内简称”与“扩位证券简称”，将两者作为一项复合语义指标整体核对；定期报告为主参考来源，按原文标签和值的对应关系比较。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "基金份额上市交易",
+          "其他重大事件"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "本指标为段落级复合语义事实，不适用逐行表格身份匹配；如遇表格披露，按原文标签“场内简称”“扩位证券简称”及其并列简称关系定位核对。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "将产品资料概要中的“场内简称”与“扩位证券简称”合并作为一项复合语义指标，与适用的定期报告原文核对；保留双方原文标签与值的对应关系，不跨无关基金交叉替代。",
+      "scope_conditions": [
+        "以产品资料概要中的“场内简称”和“扩位证券简称”整体作为复合语义指标核对。",
+        "定期报告分别单列“场内简称”与“扩位证券简称”时，按同名标签逐一核对，忽略空格及全半角差异。",
+        "定期报告未单列“扩位证券简称”而在“场内简称”栏内并列披露多个简称时，仅在忽略空格及全半角差异后，允许按集合/次序与产品资料概要两项构成完全一一对应且无多余冲突简称时判为一致。",
+        "仅披露单一名称、缺少任一项且无并列简称可对应、或一一对应关系不明确时待复核。",
+        "原文明确冲突或存在不符简称时判差异。",
+        "不得把招募说明书或其他未列明文件自动当作补充来源。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于产品资料概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "exchange_names",
+          "label": "场内简称与扩位证券简称（复合语义指标）",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "应保留产品资料概要中“场内简称”和“扩位证券简称”的原文标签及对应值。",
+      "应保留定期报告中“场内简称”“扩位证券简称”或并列简称的原文标签及对应值。",
+      "应确认定期报告为该基金及该指标实际覆盖的报告类型，并确认其送出日在产品资料概要编制时点前可用。",
+      "应完整检索定期报告相关章节；若仅在“场内简称”栏并列披露多个简称，应记录其原文及并列分隔方式。",
+      "应说明并列简称在忽略空格及全半角差异后与产品资料概要两项的一一对应关系，并确认无多余冲突简称。"
+    ],
+    "review_conditions": [
+      "定期报告未单列“扩位证券简称”而仅在“场内简称”栏并列披露多个简称时，须结合原文确认其各项在忽略空格及全半角差异后能与产品资料概要的“场内简称”和“扩位证券简称”构成完全一一对应且无多余冲突简称。",
+      "定期报告仅披露单一名称、缺少任一项且无并列简称可对应，或一一对应关系不明确时，保留待复核并说明缺少的证据。",
+      "定期报告原文明确冲突或存在与产品资料概要不符的简称时，判为差异。",
+      "基金身份、指标对象、适用份额或期间无法对应，来源未完整检索，原文证据不能核实，或规则列出的限制条件无法确认时，保留待复核。"
+    ]
+  }
+}

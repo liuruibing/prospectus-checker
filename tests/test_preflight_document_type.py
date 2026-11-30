@@ -469,3 +469,22 @@ def test_prospectus_extracts_opening_notice_cutoff_date_when_cover_has_no_date()
     meta = _summary_document_metadata("prospectus", facts)
     assert meta["version_date"] == "2026-08-31"
 
+
+def test_extract_product_name_strips_running_page_header_prefixes():
+    assert _extract_product_name(
+        "第 0 页 共 164 页\n华安上证180交易型开放式指数证券投资基金联接基金更新的招募说明书",
+        "prospectus",
+    ) == "华安上证180交易型开放式指数证券投资基金联接基金"
+    assert _extract_product_name(
+        "第1页共80页 样本沪深300指数增强型证券投资基金 招募说明书",
+        "prospectus",
+    ) == "样本沪深300指数增强型证券投资基金"
+    assert _extract_product_name(
+        "1/120 样本稳健债券型证券投资基金基金产品资料概要更新",
+        "product_summary",
+    ) == "样本稳健债券型证券投资基金"
+    assert _extract_product_name(
+        "第2页共40页 样本稳健债券型证券投资基金2025年第4季度报告",
+        "periodic_report",
+    ) == "样本稳健债券型证券投资基金"
+

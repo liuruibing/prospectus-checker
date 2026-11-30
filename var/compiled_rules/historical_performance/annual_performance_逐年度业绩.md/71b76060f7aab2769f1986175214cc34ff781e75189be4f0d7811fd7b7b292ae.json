@@ -1,0 +1,171 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "historical_performance",
+    "filename": "annual_performance_逐年度业绩.md",
+    "stable_rule_id": "performance.annual_performance"
+  },
+  "source_sha256": "71b76060f7aab2769f1986175214cc34ff781e75189be4f0d7811fd7b7b292ae",
+  "public_rules_sha256": "553858c2373d11fc6405894c1c60086557e58fe942866e164cc9829bd42ee736",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T02:00:17+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "performance.annual_performance",
+    "rule_scope": "historical_performance",
+    "display_title": "逐年度基金业绩",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "历史业绩",
+    "search_intent": {
+      "target_description": "在招募说明书“基金的业绩”及同义标题下，定位按年度列示的基金净值增长率和业绩比较基准收益率，并按基金份额分别核对最近十个已结束自然年度。",
+      "preferred_sections": [
+        "基金的业绩",
+        "基金业绩"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "基金的业绩",
+          "同义标题"
+        ],
+        "periodic_report": [
+          "基金份额净值增长率及其与同期业绩比较基准收益率的比较",
+          "过去一年",
+          "主要会计数据和财务指标",
+          "期间数据和指标"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按自然年度、基金份额类别、实际起日、实际止日对齐；自然年度原文行名承载于 label，份额来自表格上方分组标题或独立份额类别列。",
+      "identity_fields": [
+        "label",
+        "share_class"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "start_date",
+        "end_date"
+      ],
+      "required_scope_fields": [
+        "start_date",
+        "end_date"
+      ],
+      "hierarchy_fields": [
+        "share_class"
+      ],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "share_class": [
+          "份额类别",
+          "基金份额类别"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按自然年度、基金份额类别、实际起日、实际止日对齐；自然年度原文行名承载于 label，份额来自表格上方分组标题或独立份额类别列。",
+      "scope_conditions": [
+        "自然年度、基金份额类别、实际起日和实际止日四项均须由原文核验后才能对齐。",
+        "只纳入最近十个已经结束且对该基金份额适用的自然年度；基金或份额成立、生效前年份不纳入。",
+        "首个存续年度若为部分年度，仅在季度报告与招募说明书证明相同起止日期时纳入并保留该区间。",
+        "参考报告期末早于或等于招募说明书业绩截止日属于正常历史来源关系，不要求两者报告期末相同。",
+        "仅在同一自然年度、同一基金份额和同一实际收益区间下比较基金净值增长率和同期业绩比较基准收益率。"
+      ],
+      "context_checks": [
+        {
+          "label": "参考报告期末不晚于招募说明书业绩截止日",
+          "target_path": "document.metadata.period_end",
+          "reference_path": "document.metadata.period_end",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [
+        {
+          "label": "基金身份",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.metadata.fund_name",
+              "reference_path": "document.metadata.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.metadata.fund_code",
+              "reference_path": "document.metadata.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "calendar_year_window": 10,
+      "fields": [
+        {
+          "field": "nav_growth_rate",
+          "label": "基金净值增长率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "净值增长率",
+            "基金净值增长率",
+            "份额净值增长率",
+            "基金份额净值增长率",
+            "本期基金份额净值增长率"
+          ]
+        },
+        {
+          "field": "benchmark_return_rate",
+          "label": "业绩比较基准收益率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "业绩比较基准收益率",
+            "同期业绩比较基准收益率"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留招募说明书与参考报告双方 PDF 定位、原文行名、基金份额名称、实际起止日期、百分比精度及对应年度证据。",
+      "记录参考报告类型（年报或第四季度报告）、报告期末和送出日期；送出日期仅用于记录来源。",
+      "保留表格上方份额分组标题及其对表格行的适用关系；跨页续表记录继承的分组。",
+      "对“过去一年”行保留原文、报告期末及能证明完整自然年的期间证据。",
+      "对年报“主要会计数据和财务指标”横向年份表保留年份列头及份额分组；未披露业绩比较基准收益率的留空并标记待复核。",
+      "缺年、待复核、已确认差异和已确认一致分别记录，并保留未覆盖年份。"
+    ],
+    "review_conditions": [
+      "参考来源仅使用定期报告中的年报和第四季度报告；优先使用同基金年报中按自然年度列示的业绩，年报无可用逐年数据时再检查同基金第四季度报告。",
+      "参考年度行的实际起止日期须与目标同年度同份额可核验，且该行业绩期间不得晚于招募说明书业绩截止日。",
+      "年报存在按份额列示的年度收益表时，优先从该表逐行提取完整年度区间、基金净值增长率和同期业绩比较基准收益率；不得用概述段落年度总结、图表估读值或叙述性摘要替代表格明细，后者相关年度列为待复核。",
+      "年报和第四季度报告“基金份额净值增长率及其与同期业绩比较基准收益率的比较”下的“过去一年”行，仅在报告期末经原文核验为该年度12月31日、份额相同且基金份额在该完整年度内已存续时，才可对应到该自然年度；保留原文及报告期末证据，任一条件不满足则待复核。",
+      "招募说明书和参考报告可能将A类、C类等份额标题放在表格上方；必须把表格上方最近且适用于该表的份额标题传递到该表每一行，跨页续表继承适用分组；若无法确定表格对应份额，不得留空后合并比较，应将该组行标为待复核；跨表或跨份额不得借用另一张表的标题。",
+      "只有存在独立表头“份额类别”或“基金份额类别”时才可从列读取份额；“份额”“基金份额”等简称只作为其他字段的组成词，不能作为列匹配条件。",
+      "年报没有逐年业绩比较基准表但“主要会计数据和财务指标”（含“期间数据和指标”横向年份表）按份额披露各自然年度净值增长率时，提取适用年度和份额的净值增长率用于字段级比较；未披露业绩比较基准收益率的，基准收益率留空并单独标记待复核，不得判为一致或差异。",
+      "若同一份年报同时在净值表现比较表和“主要会计数据和财务指标”横向年份表中披露同一年度同份额的数据且净值增长率一致，优先采用同时包含净值增长率和业绩比较基准收益率的比较表数据；若两处净值增长率不一致，保留待复核。",
+      "对于横向年份表自然年度列，若年度不晚于经核验报告期末年份且该份额已知存续起点不晚于该年1月1日，可确认其覆盖该完整自然年度。",
+      "年报没有可用逐年数据时，可使用同基金第四季度报告“过去一年”数据核对对应报告年度；只有报告原文或可关联报告期间证据能够确认该数值覆盖完整自然年时才可采用；同份额且报告期末在该年末不足以单独证明区间；期间证据不完整时将该年度列为待复核，不把数值强配到年度行。",
+      "首个存续年度若为部分年度，仅在季度报告与招募说明书能证明相同起止日期时纳入并保留该区间；基金或份额成立、生效前年份不纳入；不得因招募说明书表格同时列有更早年度或累计业绩而扩大核对窗口。",
+      "滚动三个月、六个月、过去一年汇总（除满足完整自然年证据规则外）、成立以来累计数据和标准差不得替代逐年度数据；标准差和差值是独立列，不参与净值增长率与业绩比较基准收益率比较。",
+      "每份参考报告只提供其自身可证实的年度数据；同年出现多份不同版本或份额时不得合并，需按公共规则确认后再比较；来源未覆盖、报告身份不符、报告业绩期间晚于招募说明书业绩截止日或区间无法确认时，分别标记为缺年或待复核。",
+      "不得将缺少来源报告判为招募说明书披露差异，也不得将未取得证据的年份计为一致；缺年、提取不全、份额或区间不明时仅将相应行标记待复核，其他已确认年份仍单独给出结果；整体状态按各适用年份结果汇总，未覆盖年份必须可见。",
+      "参考报告送出日期用于记录来源，不作为历史年度业绩是否可核对的排除条件；不得仅因送出日期晚于招募说明书日期而排除报告期末早于或等于业绩截止日的完整历史年度数据。"
+    ]
+  }
+}

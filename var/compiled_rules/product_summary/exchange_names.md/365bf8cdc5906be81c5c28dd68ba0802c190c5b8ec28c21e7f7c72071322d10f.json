@@ -1,0 +1,110 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "exchange_names.md",
+    "stable_rule_id": "exchange_names"
+  },
+  "source_sha256": "365bf8cdc5906be81c5c28dd68ba0802c190c5b8ec28c21e7f7c72071322d10f",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-11T09:36:20+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "exchange_names",
+    "rule_scope": "product_summary",
+    "display_title": "场内简称与扩位证券简称",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "产品资料概要中的场内简称与扩位证券简称，作为一项复合指标提取，并分别保留两个原文标签及其对应值。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "基金份额上市交易",
+          "其他重大事件"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "单一复合指标，须分别保留“场内简称”和“扩位证券简称”标签及其对应值；按同名标签匹配，不得交叉替代。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "逐一比较同名标签下的简称值，并保留标签与值的对应关系；两项均能确认一致时整体一致，任一项无法确认时待复核，只有原文明确冲突时才判差异。",
+      "scope_conditions": [
+        "结合指标所指对象、份额、期间和生效时点判断；适用范围或期间无法对应时待复核。",
+        "两个简称分别核对同名标签下的值，不能以另一简称代替；任一名称缺失或标签和值的对应关系不明确时，整体待复核。",
+        "允许不改变业务含义的措辞差异；不得仅凭相同词语、相近数值或主基金身份推断完整一致。"
+      ],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_checks": [],
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "exchange_short_name",
+          "label": "场内简称",
+          "operation": "text",
+          "required": true,
+          "source_headers": []
+        },
+        {
+          "field": "expanded_security_short_name",
+          "label": "扩位证券简称",
+          "operation": "text",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "分别检索产品资料概要与适用定期报告的相关章节，结合完整标题和上下文确认披露，不以页码或单个关键词认定已披露；关键词仅作辅助定位。",
+      "以适用定期报告为主参考来源；不得自动将招募说明书或其他未列明文件作为补充来源。",
+      "保留场内简称、扩位证券简称各自的原文标签、原文值及对应关系，并记录支持比较结论的原文证据。",
+      "区分已确认披露、已确认未披露、未找到候选、证据未核实和不适用；检索或模型失败不能单独证明未披露或触发补充来源。"
+    ],
+    "review_conditions": [
+      "基金身份、指标对象、适用份额或期间无法依据原文对应时，待复核。",
+      "来源未完整检索，或原文证据不能核实，待复核。",
+      "适用定期报告的送出日期缺失、无法确认，或晚于概要编制日时，不得据其作该时点的比较；保留待复核。",
+      "任一简称无法确认、标签和值的对应关系不明确，或原文存在不能确定是否改变业务含义的措辞差异时，待复核。",
+      "只有原文明确显示同名标签下的值冲突时才判差异；来源状态未解决时不得表述为已确认未披露。"
+    ]
+  }
+}

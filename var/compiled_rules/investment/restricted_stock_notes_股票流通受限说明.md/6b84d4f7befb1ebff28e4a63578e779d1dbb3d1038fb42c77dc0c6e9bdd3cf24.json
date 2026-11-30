@@ -1,0 +1,123 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "restricted_stock_notes_股票流通受限说明.md",
+    "stable_rule_id": "investment.restricted_stock_notes"
+  },
+  "source_sha256": "6b84d4f7befb1ebff28e4a63578e779d1dbb3d1038fb42c77dc0c6e9bdd3cf24",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:45+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.restricted_stock_notes",
+    "rule_scope": "investment",
+    "display_title": "股票流通受限说明",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告正文中定位股票流通受限情况说明，并与定期报告共同披露、可唯一对齐且有确切原文定位的事实进行核对。",
+      "preferred_sections": [
+        "前十名股票中存在流通受限情况的说明",
+        "股票中存在流通受限情况"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "前十名股票中存在流通受限情况的说明",
+          "股票中存在流通受限情况"
+        ],
+        "periodic_report": [
+          "前十名股票中存在流通受限情况的说明",
+          "股票中存在流通受限情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "本规则核对段落或事实引文级披露事实；按事项、主体及必要范围形成稳定事实键对齐，原文短行名仅用于定位，不把整节作为一条事实。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "比较双方共同披露、可唯一对齐且有确切原文定位的股票流通受限披露事实，按原文语义判断一致或冲突；单侧事实不报缺失差异。",
+      "scope_conditions": [
+        "先确认同基金及投资组合报告期末一致。",
+        "仅核对双方共同披露、可唯一对齐且有确切原文定位的事实。",
+        "单侧事实不报缺失差异；双方无可对应事实、口径不明或引用不足时待复核。",
+        "投资范围及组合报告口径须结合双方原文确认。"
+      ],
+      "context_checks": [
+        {
+          "label": "组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "每条披露事实须保留双方页码和可定位原文；引用为可证明事实的完整连续原文，不得生成转述作为引用。",
+      "引用应覆盖从事项或主体到目标事实的连续内容；跨页时保留跨页续接内容。",
+      "存在受限情况时逐一保留证券身份、具体受限事项及其原文证据；不存在流通受限时保留否定结论的完整原文。",
+      "差异项须同时保留双方原文证据，以支持 PDF 跳转和框选。"
+    ],
+    "review_conditions": [
+      "只有双方共同披露、可唯一对齐且具有确切原文定位的事实才进行核对；单侧事实不报缺失差异。",
+      "双方无可对应事实、口径不明或引用不足时待复核，不得判为差异。",
+      "存在流通受限情况时按证券身份及具体受限事项提取，共有且可定位的值逐项核对；明确不存在流通受限时按同一范围作为否定事实对比。",
+      "以事项、主体及必要范围构成稳定事实键对齐，原文行名保留可定位短原文，不得把整节当作一条事实或重复记录同一事实。",
+      "不同主体、结论口径、期间、范围、计量字段应分别记录。"
+    ]
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "industry_stock_portfolio_行业分类股票投资组合.md",
+    "stable_rule_id": "investment.industry_stock_portfolio"
+  },
+  "source_sha256": "35b259ef5643f2ff8a35f0e110bc91b07033522f8d952dd2da6d26606f5d63f7",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-30T01:57:22+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.industry_stock_portfolio",
+    "rule_scope": "investment",
+    "display_title": "报告期末按行业分类的股票投资组合",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "招募说明书与适用定期报告中报告期末按行业分类的股票投资组合完整表格、子表及明确未持有说明",
+      "preferred_sections": [
+        "报告期末按行业分类的股票投资组合",
+        "按行业分类",
+        "境内股票投资组合",
+        "港股通投资股票投资组合"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "报告期末按行业分类的股票投资组合",
+          "按行业分类",
+          "境内股票投资组合",
+          "港股通投资股票投资组合"
+        ],
+        "periodic_report": [
+          "报告期末按行业分类的股票投资组合",
+          "按行业分类",
+          "境内股票投资组合",
+          "港股通投资股票投资组合"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按市场范围、投资范围及行业代码对应逻辑行；缺少行业代码时，只有行业名称能够唯一对应才作为候选，并保留人工确认。行序不作为身份。合计仍是普通数据行，按原文行名及对应单元格比较。",
+      "identity_fields": [
+        "industry_code",
+        "industry_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "required_scope_fields": [
+        "market_scope",
+        "investment_scope"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "industry_name"
+      ],
+      "identity_headers": {
+        "industry_code": [
+          "代码",
+          "行业代码"
+        ],
+        "industry_name": [
+          "行业类别",
+          "行业名称",
+          "行业"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "both_documents",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "在相同市场范围、投资范围内按行业代码匹配；无行业代码时，仅行业名称唯一对应可作为候选并需人工确认。",
+      "scope_conditions": [
+        "逐行确认双方市场范围及投资范围一致；市场范围按境内、港股通或原文明确披露的境外市场/国家地区表达并保留原文证据。",
+        "每行的市场范围和投资范围均须能从标题、表头或正文上下文取得双方证据；任一侧未知或语义不能确认时待复核，不得视为同范围。",
+        "境内、港股通及其他明确披露的境外市场分别识别；同一总标题下的不同市场表格不得合并，指数投资与积极投资等子表分别保留。",
+        "确认金额单位及占基金资产净值比例的分母；单位或分母不明时待复核。",
+        "合计按原文作为普通数据行独立比较，不以计算值替代。",
+        "明确未持有作为原文披露状态保留，并按境内、港股通范围分别记录；不得因无数据行而视为抽取失败或自动判一致。"
+      ],
+      "context_checks": [
+        {
+          "label": "基金身份至少一项共同披露事实一致且所有共同披露事实不得冲突",
+          "target_path": "document.document_info.fund_name",
+          "reference_path": "document.document_info.fund_name",
+          "operation": "text",
+          "required": false
+        },
+        {
+          "label": "基金代码共同披露时须一致",
+          "target_path": "document.document_info.fund_code",
+          "reference_path": "document.document_info.fund_code",
+          "operation": "identifier",
+          "required": false
+        },
+        {
+          "label": "报告期末完全一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实交叉确认",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值",
+            "公允价值（元）",
+            "公允价值(元)",
+            "公允价值（人民币元）",
+            "公允价值(人民币元)"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值比例（%）",
+            "占基金资产净值比例(%)"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "按章节标题归集完整内容，保留跨页正文、表格、列表、表注及子标题，并与 PDF 原文和物理页坐标建立可追溯关系。",
+      "表格行、字段、原文值及引用候选须由 PDF 文本、表格结构或 OCR 验证；不得生成未经验证的坐标、单元格索引或原文。",
+      "引用尽量覆盖从行标识到目标单元格的连续内容；关系有歧义时待复核。续页优先用重复表头确认列语义；无表头时，只有续表候选唯一、列数及版面结构吻合且能确认同表才沿用前页映射，续页坐标取自续页原文。",
+      "保留行代码、完整行业名称、公允价值及比例与同一表格行对应单元格的关系；行业名称换行仍按一条逻辑行处理。",
+      "保留金额单位、比例分母、市场范围、投资范围及明确未持有说明的原文证据。",
+      "金额按准确十进制解析，考虑千位分隔符、全角字符及已确认的单位换算；比例保留原始值并确认分母，不自动采用舍入容差。",
+      "横线、破折号、空白、数值零、缺失行和未提取分别记录；只有原文明示或规则支持时才按未持有处理。",
+      "每项已确认差异保留双方证据，以支持 PDF 跳转和框选。"
+    ],
+    "review_conditions": [
+      "基金身份事实冲突、没有任何双方共同披露且一致的身份事实，或名称无法唯一确认时，整体待复核。",
+      "任一方报告期末缺失或双方报告期末不一致时，不进行逐行比较，整体待复核并说明原因。",
+      "行业身份、市场范围或投资范围无法确认，行业名称无法唯一对应，或范围语义不能确认时，该行待复核。",
+      "表格续接、列映射、行列关系、金额单位、比例分母或原文证据定位不唯一时待复核，不判缺失或差异。",
+      "仅措辞或语言表达不同且语义明确相同的市场范围不视为范围差异；语义不能确认时待复核。",
+      "仅当期间、基金身份、表结构、行身份及全部可比字段均确认且内容相同时判一致；结构可靠且字段确有不同才判差异，不得把不确定性写成差异。"
+    ]
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "disclosure_fee.md",
+    "stable_rule_id": "disclosure_fee"
+  },
+  "source_sha256": "1767cfc452e2b952e7e17f22775db986497684baa6b26cc042665c136829d4f4",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:39:01+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "disclosure_fee",
+    "rule_scope": "product_summary",
+    "display_title": "信息披露费",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "费用信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要中的信息披露费金额，区分年度预估金额与本期实际发生额，并确认费用性质与期间一致。",
+      "preferred_sections": [
+        "投资本基金涉及的费用",
+        "基金运作相关费用",
+        "基金运作费用",
+        "基金费用",
+        "基金销售相关费用"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "投资本基金涉及的费用",
+          "基金运作相关费用",
+          "基金运作费用",
+          "基金费用",
+          "基金销售相关费用"
+        ],
+        "periodic_report": [
+          "其他费用",
+          "信息披露费",
+          "信息披露费用"
+        ],
+        "prospectus": [
+          "基金的费用与税收",
+          "基金费用与税收",
+          "基金费用"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "CONFIRMED_ABSENT"
+              }
+            ],
+            [
+              {
+                "fact": "primary.applicability",
+                "operator": "equals",
+                "value": "NOT_REQUIRED"
+              }
+            ]
+          ],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "scope.period",
+                "operator": "matches_target",
+                "value": "target.scope.period"
+              },
+              {
+                "fact": "scope.fact_nature",
+                "operator": "matches_target",
+                "value": "target.scope.fact_nature"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "信息披露费为单一费用事实，无逐行身份字段与逐行范围字段。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对产品资料概要披露的信息披露费金额与参考来源中同一费用性质、同一期间的信息披露费金额。",
+      "scope_conditions": [
+        "区分年度预估金额与本期实际发生额",
+        "金额须对应信息披露费这一费用性质",
+        "金额期间须与产品资料概要所指期间一致",
+        "单位换算后比较金额，不把其他费用合计或其他期间金额当作同一数值"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日期不晚于产品资料概要送出日期",
+            "target_path": "document.metadata.sent_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          },
+          {
+            "label": "招募说明书版本日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": false,
+            "on_mismatch": "warn"
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "amount",
+          "label": "信息披露费金额",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要中信息披露费所在章节、原文金额、期间及年度预估/本期实际口径",
+      "定期报告费用附注中信息披露费所在章节、原文金额、期间和费用性质",
+      "招募说明书费用章节中信息披露费所在章节、原文金额、期间、费用性质和承担范围",
+      "单位换算依据",
+      "来源日期证据：定期报告送出日期、招募说明书版本日期、产品资料概要编制日期和送出日期"
+    ],
+    "review_conditions": [
+      "须先区分年度预估金额与本期实际发生额，并确认所比较金额对应信息披露费、期间与产品资料概要所指期间一致；单位换算后比较，不得将其他费用合计或其他期间金额视为同一数值。",
+      "使用招募说明书补充时，须确认其金额与产品资料概要的承担范围一致，且定期报告对应章节已完整检索并有明确原文证据支持未披露或不适用。",
+      "基金身份、指标对象、适用份额或期间无法对应，或原文证据不能核实时，保留待复核并说明缺少的证据。"
+    ]
+  }
+}

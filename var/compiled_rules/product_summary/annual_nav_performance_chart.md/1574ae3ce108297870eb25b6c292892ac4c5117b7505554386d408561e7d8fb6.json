@@ -1,0 +1,178 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "annual_nav_performance_chart.md",
+    "stable_rule_id": "annual_nav_performance_chart"
+  },
+  "source_sha256": "1574ae3ce108297870eb25b6c292892ac4c5117b7505554386d408561e7d8fb6",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T10:21:46+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "annual_nav_performance_chart",
+    "rule_scope": "product_summary",
+    "display_title": "基金每年净值增长率及业绩比较基准",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "产品资料概要中“(三) 最近十年基金每年的净值增长率及与同期业绩比较基准的比较图”或“(三) 自基金合同生效以来基金每年的净值增长率及与同期业绩比较基准的比较”章节，逐年披露各自然年度基金净值增长率（%）及业绩比较基准收益率（%）的图表或数据表。",
+      "preferred_sections": [
+        "(三) 最近十年基金每年的净值增长率及与同期业绩比较基准的比较图",
+        "(三) 自基金合同生效以来基金每年的净值增长率及与同期业绩比较基准的比较",
+        "二、基金投资与净值表现"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "(三) 最近十年基金每年的净值增长率及与同期业绩比较基准的比较图",
+          "(三) 自基金合同生效以来基金每年的净值增长率及与同期业绩比较基准的比较",
+          "二、基金投资与净值表现"
+        ],
+        "periodic_report": [
+          "基金净值表现",
+          "3.2.3 过去五年基金每年净值增长率及其与同期业绩比较基准收益率的比较",
+          "自基金合同生效以来基金每年净值增长率及其与同期业绩比较基准收益率的比较",
+          "过去三年/五年基金净值增长率与同期业绩比较基准收益率的比较"
+        ],
+        "prospectus": [
+          "基金的业绩"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "NOT_APPLICABLE"
+              }
+            ],
+            [
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "PARTIAL"
+              }
+            ],
+            [
+              {
+                "fact": "primary.coverage",
+                "operator": "equals",
+                "value": "NOT_FOUND"
+              }
+            ]
+          ],
+          "candidate_review_when_any": []
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "按自然年度逐年对齐，年份为行身份；多份额类别时以份额类别作为范围区分，不得跨份额混比。",
+      "identity_fields": [
+        "year"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "share_class"
+      ],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {
+        "year": [
+          "年份",
+          "年度",
+          "自然年度"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "按自然年份逐年对齐，对每一年仅比较基金净值增长率与业绩比较基准收益率两项；多份额类别分别核对。",
+      "scope_conditions": [
+        "按自然年份逐年对齐；年度报告仅披露近五年而产品资料概要披露更早年份时，仅比较双方共同覆盖的最近五个自然年度，不因产品资料概要多出更早年份判为差异或待复核。",
+        "若参考来源包含产品资料概要未披露的更新年份数据，即使共同覆盖年份一致，也判定为待复核并说明多出的更新年份及原因。",
+        "多份额类别基金（如A类、C类）按各自份额类别分别核对，不得跨份额混比。",
+        "基金合同生效当年按合同生效日至该年末的实际存续期间计算。",
+        "对每一年严格匹配正负号、小数位数与百分号口径。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日期不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "nav_growth_rate",
+          "label": "每年基金净值增长率（%）",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "净值增长率（%）",
+            "净值增长率"
+          ]
+        },
+        {
+          "field": "benchmark_return_rate",
+          "label": "每年业绩比较基准收益率（%）",
+          "operation": "text",
+          "required": true,
+          "source_headers": [
+            "业绩比较基准收益率（%）",
+            "业绩比较基准收益率"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要中“(三) 最近十年基金每年的净值增长率及与同期业绩比较基准的比较图”或“(三) 自基金合同生效以来基金每年的净值增长率及与同期业绩比较基准的比较”章节原文、图表识别转换后的Markdown数据表或图片。",
+      "年度定期报告中“基金净值表现”“3.2.3 过去五年基金每年净值增长率及其与同期业绩比较基准收益率的比较”或“自基金合同生效以来基金每年净值增长率及其与同期业绩比较基准收益率的比较”的原文或数据表。",
+      "回退招募说明书中“基金的业绩”章节的原文或数据表。",
+      "各自然年度行、每年基金净值增长率（%）和每年业绩比较基准收益率（%）的原文数值、正负号、小数位数与百分号口径。",
+      "份额类别对应关系（如A类、C类）及基金合同生效当年实际存续期间的说明（如适用）。",
+      "本章节图表的数据截止日期，以及产品资料概要“(二) 投资组合资产配置图表/区域配置图表”的图表截止日期，用于年末年份一致性复核。",
+      "来源日期证据：定期报告送出日期、招募说明书版本日期及产品资料概要编制日期。"
+    ],
+    "review_conditions": [
+      "仅上传季度报告且未同步提供包含“基金的业绩”的招募说明书或年度报告时，标记为待复核。",
+      "参考来源未检索到按自然年度拆分的数据时，标记为待复核。",
+      "份额类别无法对应时，标记为待复核。",
+      "图表图片识别数据不完整时，标记为待复核。",
+      "参考来源包含产品资料概要未披露的更新年份数据（例如概要截止日期为2024-12-31而参考来源多出2025年数据）时，标记为待复核并明确指出多出的更新年份及原因。",
+      "本章节图表的数据截止日期年份与产品资料概要“(二) 投资组合资产配置图表/区域配置图表”图表截止日期对应的最近一个年末年份不一致时，标记为待复核并写明两侧日期或年份；例如“(二)”截止日期为2025-12-31时最近年末为2025年，而本图截止日期为2024-12-31；若“(二)”为2026-03-31则最近年末为2025-12-31，本图为2025-12-31属正常。"
+    ]
+  }
+}

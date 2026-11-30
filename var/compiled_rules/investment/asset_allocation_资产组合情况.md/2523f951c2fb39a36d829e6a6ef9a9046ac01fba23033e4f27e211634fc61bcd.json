@@ -1,0 +1,154 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-52",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "asset_allocation_资产组合情况.md",
+    "stable_rule_id": "investment.asset_allocation"
+  },
+  "source_sha256": "2523f951c2fb39a36d829e6a6ef9a9046ac01fba23033e4f27e211634fc61bcd",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-19T17:21:07+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.asset_allocation",
+    "rule_scope": "investment",
+    "display_title": "报告期末基金资产组合情况",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合",
+    "search_intent": {
+      "target_description": "查找招募说明书投资组合报告中的完整资产组合表，包含续页、表注、父子项目和合计，并以定期报告同一报告期末资产组合表作为参考核对。",
+      "preferred_sections": [
+        "投资组合报告",
+        "基金资产组合情况",
+        "资产组合情况"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "基金资产组合情况",
+          "资产组合情况"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "基金资产组合情况",
+          "资产组合情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按项目业务含义及上下级关系对应资产组合项目，不按序号或物理行匹配；同一会计项目行名略有不同时按业务含义使用同一项目身份，并保留双方原始行名和父子层级。",
+      "identity_fields": [
+        "row_key",
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [
+        "其中："
+      ],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [
+        "parent_key"
+      ],
+      "fallback_identity_fields": [
+        "label"
+      ],
+      "identity_headers": {
+        "row_key": [],
+        "label": []
+      },
+      "identity_equivalence_groups": [
+        {
+          "canonical_identity": "其他资产",
+          "equivalent_labels": [
+            "其他各项资产"
+          ]
+        }
+      ],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "确认基金身份、报告期和投资组合范围一致后，按项目业务含义及父子层级逐项比较金额和占基金总资产比例；合计按原文单独比较。",
+      "scope_conditions": [
+        "确认双方投资组合范围一致，并确认金额单位及总资产比例分母。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末完全一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "text"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "amount",
+          "label": "金额",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "金额"
+          ]
+        },
+        {
+          "field": "total_assets_percentage",
+          "label": "占基金总资产比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金总资产比例"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "保留双方原始行名、父子层级、原文项目名称及从行标识到目标单元格的连续引用；等价项目仍保留双方原始行名和层级。",
+      "金额按准确十进制解析，考虑千位分隔符、全角字符及已确认的单位换算；比例保留原始值并确认分母为基金总资产。",
+      "跨页表格续行、表注和合计纳入同一逻辑表，证据坐标保留实际所在页；续页以重复表头或唯一相邻续表确认列语义。",
+      "合计行按原文单元格单独保留并比较，不以自行计算值替代。",
+      "横线、数值零、空白、未提取和明确未持有说明分别保留原状。",
+      "同一会计项目可使用明确等价行名对应，但不得仅因金额相同认定项目相同。"
+    ],
+    "review_conditions": [
+      "项目业务身份、父子层级或语义对应不能确认时待复核；仅金额相同不能认定项目相同。",
+      "原文行名或父子层级存在重复、冲突或仍有歧义，且无法用唯一名称或明确等价组确认时待复核。",
+      "金额单位、比例分母、报告期间或单元格证据不能确认时待复核，不判一致或差异。",
+      "横线、数值零、空白、未提取和明确未持有说明不能区分时待复核；父子项不得合并。"
+    ]
+  }
+}

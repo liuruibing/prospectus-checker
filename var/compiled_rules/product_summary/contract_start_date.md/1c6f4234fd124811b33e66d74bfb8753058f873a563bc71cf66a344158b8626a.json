@@ -1,0 +1,101 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "contract_start_date.md",
+    "stable_rule_id": "contract_start_date"
+  },
+  "source_sha256": "1c6f4234fd124811b33e66d74bfb8753058f873a563bc71cf66a344158b8626a",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:38:04+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "contract_start_date",
+    "rule_scope": "product_summary",
+    "display_title": "基金合同生效日",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "基金基本信息",
+    "search_intent": {
+      "target_description": "产品资料概要中的基金合同生效日，应确认日期本身及其所指基金合同，不把报告发布日期或产品资料概要编制日期混作合同生效日。",
+      "preferred_sections": [
+        "产品概况",
+        "基金产品概况",
+        "基金概况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "产品概况",
+          "基金产品概况",
+          "基金概况"
+        ],
+        "periodic_report": [
+          "基金基本情况",
+          "基金产品概况",
+          "基金简介",
+          "产品说明"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "本项为单一日期事实，无逐行身份字段。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "单一日期事实：基金合同生效日，无逐行身份或范围字段。",
+      "scope_conditions": [],
+      "context_checks": [
+        {
+          "label": "定期报告送出日不晚于产品资料概要编制日",
+          "target_path": "document.metadata.compiled_date",
+          "reference_path": "document.metadata.sent_date",
+          "operation": "reference_before_or_equal",
+          "required": true
+        }
+      ],
+      "context_checks_by_reference_role": {},
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "contract_start_date",
+          "label": "基金合同生效日",
+          "operation": "date",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要“产品概况/基金产品概况/基金概况”等章节中关于基金合同生效日的原文证据。",
+      "适用定期报告“基金基本情况/基金产品概况/基金简介/产品说明”等章节中关于基金合同生效日的原文证据。",
+      "适用定期报告的送出日期证据，用于确认该来源在概要编制时点已经可用。",
+      "证明所披露日期为基金合同生效日而非报告发布日期或产品资料概要编制日期的上下文证据。",
+      "证明日期所指基金合同与目标产品资料概要对应的基金、份额及生效时点一致的身份与范围证据；无法确认时说明缺少的证据。"
+    ],
+    "review_conditions": [
+      "确认产品资料概要所披露日期明确为基金合同生效日，而非报告发布日期或产品资料概要编制日期。",
+      "确认该日期所指基金合同与目标产品资料概要对应的基金、份额及生效时点一致；若无法确认，则保留待复核并说明缺少的证据。",
+      "原文证据须可核实；若来源未完整检索或证据不足，保留待复核，不得仅凭相同词语、相近数值或主基金身份推断完整一致。",
+      "允许不改变业务含义的措辞差异，但不得据此省略对合同对象和日期含义的核实。"
+    ]
+  }
+}

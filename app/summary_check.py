@@ -24,6 +24,11 @@ from app.rule_compiler import capture_rule_set, load_compiled_execution_plan
 from app.rule_plan import eligible_fallbacks
 from app.comparison import compare_declared_field, evaluate_declared_context
 from app.domain import quoted_dates
+from app.reason_summary import summarize_reason
+from app.summary_disclosures import (
+    eligible_quarters, extract_disclosures, fee_items, load_policy, performance_items,
+    performance_sources, prechecked_disclosures, route_portfolio_rule,
+)
 
 
 RULE_CONFIG, RULES = load_markdown_rules(require_execution_plans=True)
@@ -53,6 +58,7 @@ def capture_product_summary_rule_snapshot() -> dict[str, Any]:
         "rule_config": config,
         "rules": rules,
         "execution_plans": execution_plans,
+        "disclosure_policy": load_policy(),
     }
 
 
@@ -588,6 +594,16 @@ def _context_plan(
             "source_ids": all_ids, "source_count": len(all_ids), "planned_source_count": len(sent_ids),
             "coverage_complete": not skipped and len(sent_ids) == len(all_ids), "budget_characters": budget,
             "table_budget_characters": table_budget}
+
+
+def _complete_context_batch(plan: dict[str, Any]) -> dict[str, Any] | None:
+    if not plan.get("coverage_complete") or plan.get("skipped_units") or plan.get("skipped_structure_hints"):
+        return None
+    batches = plan.get("batches") or []
+    if len(batches) < 2:
+        return None
+    return {key: [entry for batch in batches for entry in batch.get(key, [])]
+            for key in ("candidates", "logical_units", "table_context")}
 
 
 def _payload_batches(items: list[dict[str, Any]], budget: int = MODEL_PAYLOAD_CHARACTERS) -> list[list[dict[str, Any]]]:
@@ -1553,6 +1569,7 @@ async def compare_product_summary(
     progress: Callable[[str, str, str], None] | None = None,
     historical: bool = True,
     rule_snapshot: dict[str, Any] | None = None,
+    disclosure_checks: bool = False,
 ) -> dict[str, Any]:
     """Associate fields by business meaning, then validate model citations against PDF sources."""
     active_rules = rule_snapshot or capture_product_summary_rule_snapshot()
@@ -1563,6 +1580,16 @@ async def compare_product_summary(
     if not isinstance(rule_config, dict) or not isinstance(rules, list):
         raise ValueError("PRODUCT_SUMMARY_RULE_SNAPSHOT_INVALID")
     rule_version = str(active_rules["rules_version"])
+    policy = (active_rules.get("disclosure_policy") or load_policy()) if disclosure_checks else None
+    quarters = eligible_quarters(documents) if policy else []
+    portfolio_ids = set(policy["portfolio_items"]) if policy else set()
+    if policy:
+        replaced = {policy["performance_item"], *policy["fee_rules"]}
+        rules = [
+            route_portfolio_rule(rule, quarters[0] if quarters else "eligible_quarter", policy)
+            if rule["item_id"] in portfolio_ids else rule
+            for rule in rules if rule["item_id"] not in replaced
+        ]
     del historical  # Applicability is declared in Markdown and interpreted from its plan.
     if source_catalogues is None:
         catalogue_values = await asyncio.gather(*(
@@ -1575,6 +1602,9 @@ async def compare_product_summary(
         if missing_catalogues:
             raise ValueError("SOURCE_CATALOGUE_MISSING: " + ", ".join(sorted(missing_catalogues)))
         catalogues = {role: source_catalogues[role] for role in documents}
+    prechecked = prechecked_disclosures(rules, documents, catalogues, policy) if policy else {}
+    rules = [rule for rule in rules if rule["item_id"] not in prechecked]
+    disclosure_provider = provider
     provider = SourceAliasProvider(provider, catalogues, trace, request_limit=MODEL_REQUEST_CHARACTERS)
     if trace:
         trace({"kind": "artifact", "path": "rules/product_summary_markdown.json", "content": rule_config})
@@ -1584,6 +1614,7 @@ async def compare_product_summary(
             "protocol_version": active_rules.get("protocol_version"),
             "prompt_version": active_rules.get("prompt_version"),
             "files": active_rules.get("files", {}),
+            **({"disclosure_policy": policy} if policy else {}),
         }})
         if source_catalogues is None:
             for role, catalogue in catalogues.items():
@@ -1657,7 +1688,7 @@ async def compare_product_summary(
         "逐项返回输入中的item_id。summary_value/value/primary_value只写直接摘自原文的事实值，严禁写入自行加总或推算的数字（例如‘分项合计100%’），算术验算和说明统一放入reason。字段值必须由所引用的原文（含所属表格表头/单位与可见文档元数据）直接支持；标签和值分开时应引用能共同证明二者关系的来源记录。候选未命中、证据不足、分包未覆盖或引用无法核实，都不能当作确认未披露。"
         "如果规则execution_plan.comparison.fields声明了多个字段或需要拆分日期、数值、年份/类别明细，请同时按fields[*].field名填充summary_fields和references[*].fields（如{\"data_cutoff_date\":\"2025-12-31\",\"percentage\":{\"权益投资\":\"99.13%\"}}）；若日期由表格标题与输入提供的结构化文档元数据（如periodic_report.period_end）共同支持，亦须一并填入data_cutoff_date等对应日期字段；当表头/单位为（%）时为比例数值统一保留%；子项字典只填入双方同一层级的实际披露分项，忽略合计行与占比为‘-’的空行；所有必需字段一致才可总体MATCH，确认任一必需字段冲突才可总体MISMATCH，否则UNRESOLVED。"
         "若参考章节已完整查看但内容确不含规则要求的可比口径（如季度报告仅披露滚动区间收益率、缺少自然年度拆分数据），将coverage_status设为NOT_FOUND并在reason中说明原因。"
-        "逐条检查每项自身execution_plan.review_conditions中的N个复核条件，并按原顺序严格只返回这N条（condition_index严格为0至N-1，严禁多返回超出N-1的索引或借用同批其他核对项的条件）。复核条件由PDF原文支持时标CLEAR并提供有效source_ids；复核条件由输入提供的结构化文档元数据支持时标CLEAR，并在metadata_refs中引用准确的‘文档角色.字段名’，例如periodic_report.sent_date；元数据中的*_quote字段是该元数据事实对应的PDF原文引文。两者都可提供。metadata_refs只能引用当前输入中实际提供的字段。严禁在source_ids与metadata_refs都为空时标CLEAR；无法给出有效引用时必须改标UNRESOLVED。若条件仅由已提供且可引用的文档元数据决定，不得仅因其不是普通source_id而标REVIEW_REQUIRED。该条件明确属于本次未采用的来源或未发生的流程分支时标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明分支依据；条件触发或证据不足分别使用REVIEW_REQUIRED或UNRESOLVED。不得把‘未发现相关信息’当作条件已满足。只要任一复核条件既非CLEAR也非NOT_APPLICABLE，适用性必须为UNRESOLVED，比较结论不得为MATCH或MISMATCH。"
+        "逐条检查每项自身execution_plan.review_conditions中的N个复核条件，并按原顺序严格只返回这N条（condition_index严格为0至N-1，严禁多返回超出N-1的索引或借用同批其他核对项的条件）。复核条件由PDF原文支持时标CLEAR并提供有效source_ids；复核条件由输入提供的结构化文档元数据支持时标CLEAR，并在metadata_refs中引用准确的‘文档角色.字段名’，例如periodic_report.sent_date；元数据中的*_quote字段是该元数据事实对应的PDF原文引文。两者都可提供。metadata_refs只能引用当前输入中实际提供的字段。严禁在source_ids与metadata_refs都为空时标CLEAR；无法给出有效引用时必须改标UNRESOLVED。若条件仅由已提供且可引用的文档元数据决定，不得仅因其不是普通source_id而标REVIEW_REQUIRED。该条件明确属于本次未采用的来源或未发生的流程分支（包括‘未采用招募说明书/其他文件’等否定型来源约束且没有独立原文可引）时标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明分支依据；条件触发或证据不足分别使用REVIEW_REQUIRED或UNRESOLVED。不得把‘未发现相关信息’当作条件已满足。只要任一复核条件既非CLEAR也非NOT_APPLICABLE，适用性必须为UNRESOLVED，比较结论不得为MATCH或MISMATCH。"
         "目标事实和参考事实均须分别提取；仅在执行计划声明的比较要求得到证据支持时，才返回MATCH或MISMATCH。明确缺失、证据不足及无法判断应使用不同状态并说明原因。"
         "所有面向业务用户展示的reason字段（包含顶层、references与review_condition_assessments中的reason）必须用自然流畅的中文业务语言说明依据，严禁出现任何英文字段名、程序变量名、技术术语或英文枚举值（例如coverage、batch_count、source_id、metadata_refs、logical_units、periodic_report.sent_date、FOUND、UNRESOLVED、PARTIAL、UNKNOWN等）。"
         "严格按提示给出的JSON结构返回，不要输出Markdown。"
@@ -1705,27 +1736,44 @@ async def compare_product_summary(
                     field_values=reference.get("field_values") or reference.get("fields"),
                     extra_texts=_role_grounding_texts(item, item["primary_role"]),
                 )
-                if target and primary_fact:
+                needs_complete_review = (
+                    target and primary_fact and round_index >= 1
+                    and not item.get("complete_primary_reviewed")
+                    and reference.get("coverage_status") in {"PARTIAL", "UNKNOWN"}
+                )
+                complete_primary = _complete_context_batch(item["primary_context_plan"]) if needs_complete_review else None
+                if target and primary_fact and not complete_primary:
                     continue
                 payload = {key: item[key] for key in (
                     "item_id", "key", "label", "business_rule_markdown", "execution_plan",
                     "primary_role", "document_metadata", "metadata_refs",
                 )}
-                payload.update({"verified_target": target, "verified_primary_reference": primary_fact,
-                                "fallback_candidates": [], "context_round": round_index + 1})
+                payload.update({
+                    "verified_target": target,
+                    "verified_primary_reference": None if complete_primary else primary_fact,
+                    **({"complete_primary_review": True} if complete_primary else {}),
+                    "fallback_candidates": [],
+                    "context_round": round_index + 1,
+                })
                 has_sources = False
-                for side, locked in (("summary", target), ("primary", primary_fact)):
+                for side, locked in (("summary", target), ("primary", None if complete_primary else primary_fact)):
                     plan = item[f"{side}_context_plan"]
-                    batch = plan["batches"][round_index] if not locked and round_index < len(plan["batches"]) else {}
+                    batch = (complete_primary if side == "primary" and complete_primary else
+                             plan["batches"][round_index] if not locked and round_index < len(plan["batches"]) else {})
                     payload[f"{side}_candidates"] = batch.get("candidates", [])
                     payload[f"{side}_logical_units"] = batch.get("logical_units", [])
                     payload[f"{side}_table_context"] = batch.get("table_context", [])
-                    payload[f"{side}_coverage"] = {"batch": round_index + 1, "batch_count": len(plan["batches"]),
+                    payload[f"{side}_coverage"] = {"batch": 1 if side == "primary" and complete_primary else round_index + 1,
+                                                     "batch_count": 1 if side == "primary" and complete_primary else len(plan["batches"]),
                                                      "coverage_complete": plan["coverage_complete"],
                                                      "skipped_unit_count": len(plan["skipped_units"])}
                     has_sources = has_sources or bool(batch.get("candidates"))
-                    item.setdefault(f"{side}_examined_source_ids", set()).update(source["source_id"] for source in batch.get("candidates", []))
-                if has_sources:
+                if has_sources and _json_size(_shared_context([payload])) <= MODEL_PAYLOAD_CHARACTERS:
+                    if complete_primary:
+                        item["complete_primary_reviewed"] = True
+                    for side in ("summary", "primary"):
+                        item.setdefault(f"{side}_examined_source_ids", set()).update(
+                            source["source_id"] for source in payload[f"{side}_candidates"])
                     requests.append(payload)
             return requests
 
@@ -2095,16 +2143,15 @@ async def compare_product_summary(
                 ref["field_values"] = verified_primary["field_values"]
         if not valid_fact:
             unresolved_primary_ids.add(item_id)
-    missing_primary_items = [item for item in items if item["summary_candidates"]
-                             and item["item_id"] in (unresolved_primary_ids | source_missing_ids)]
-    if missing_primary_items:
-        primary_roles = {item["primary_role"] for item in missing_primary_items}
-        if len(primary_roles) != 1:
-            raise ValueError("SUMMARY_PRIMARY_ROUTING_REQUIRES_ROLE_BATCHING")
-        report_role = next(iter(primary_roles))
-        report_catalogue = catalogues.get(report_role, {})
-        if not report_catalogue:
-            raise ValueError(f"SUMMARY_PRIMARY_SOURCE_MISSING: {report_role}")
+    missing_by_role = {}
+    for item in items:
+        role = item["primary_role"]
+        if (role in catalogues and item["summary_candidates"]
+                and item["item_id"] in (unresolved_primary_ids | source_missing_ids)):
+            missing_by_role.setdefault(role, []).append(item)
+    for report_role, missing_primary_items in missing_by_role.items():
+        report_catalogue = catalogues[report_role]
+        role_path = f"/{report_role}" if len(missing_by_role) > 1 else ""
         section_directory = _chapter_directory(report_catalogue)
         section_by_id = {section["section_id"]: section for section in section_directory}
         report_sources = {source["source_id"]: source for page in report_catalogue.get("pages", [])
@@ -2150,12 +2197,12 @@ async def compare_product_summary(
                 try:
                     if trace:
                         trace({"kind": "artifact",
-                               "path": f"comparison/primary_section_routing/dir_{directory_index + 1}_batch_{batch_index + 1}/model_request.json",
+                               "path": f"comparison/primary_section_routing{role_path}/dir_{directory_index + 1}_batch_{batch_index + 1}/model_request.json",
                                "content": {"prompt": route_prompt}})
                     response = await _generate_model_text(provider, system, route_prompt, stage="primary_section_routing", trace=trace)
                     if trace:
                         trace({"kind": "artifact",
-                               "path": f"comparison/primary_section_routing/dir_{directory_index + 1}_batch_{batch_index + 1}/model_response.txt",
+                               "path": f"comparison/primary_section_routing{role_path}/dir_{directory_index + 1}_batch_{batch_index + 1}/model_response.txt",
                                "content": response})
                     for route in _parse_json(response).get("items", []):
                         found = _normalize_model_item_id(route) if isinstance(route, dict) else None
@@ -2247,18 +2294,18 @@ async def compare_product_summary(
                     "仅检查每项列出的完整章节原文或完整逻辑单元。verified_target存在时是锁定事实，禁止重新提取或修改，summary_candidates为空是正常情况。"
                     "找到字段返回FOUND；当前包未披露返回NOT_FOUND_IN_SCOPE；字段身份或证据不清返回UNRESOLVED。"
                     "分包未命中不代表整章或全文未披露，程序会在所有分包检查后汇总覆盖。若参考章节已完整查看但内容确不含规则要求的可比口径，将coverage_status设为NOT_FOUND并在reason说明原因。标签和值可跨页，必须引用原始source_id。"
-                    "只按执行计划指向的参考文档角色查找，并遵循该项中文规则。未完整检查所有分包/章节前不能确认未披露。逐条返回执行计划中的全部复核条件；若条件只针对未采用的来源或未发生的流程分支，标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明原因；CLEAR必须引用支持条件判断的source_id或metadata_refs。不要比较候选以外内容；若字段拆分为日期/数值/明细，请同时按fields[*].field名填充summary_fields和primary_fields；所有reason须用自然中文业务语言表达，严禁出现coverage、batch_count、source_id、metadata_refs、英文字段路径或英文状态名。严格返回JSON："
+                    "只按执行计划指向的参考文档角色查找，并遵循该项中文规则。未完整检查所有分包/章节前不能确认未披露。逐条返回执行计划中的全部复核条件；若条件只针对未采用的来源或未发生的流程分支（包括‘未采用招募说明书/其他文件’等否定型来源约束且无原文可引），标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明原因；CLEAR必须引用支持条件判断的source_id或metadata_refs，严禁两项均为空时标CLEAR。不要比较候选以外内容；若字段拆分为日期/数值/明细，请同时按fields[*].field名填充summary_fields和primary_fields；所有reason须用自然中文业务语言表达，严禁出现coverage、batch_count、source_id、metadata_refs、英文字段路径或英文状态名。严格返回JSON："
                     "{\"items\":[{\"item_id\":\"stable-rule-id\",\"summary_value\":\"\",\"summary_fields\":{},\"summary_source_ids\":[],\"primary_status\":\"FOUND|NOT_FOUND_IN_SCOPE|CONFIRMED_ABSENT|UNRESOLVED\",\"primary_value\":\"\",\"primary_fields\":{},\"primary_source_ids\":[],\"applicability_status\":\"CONFIRMED|NOT_REQUIRED|UNRESOLVED\",\"coverage_status\":\"COMPLETE|PARTIAL|NOT_FOUND|UNKNOWN\",\"uncovered_aspects\":[],\"review_condition_assessments\":[{\"condition_index\":0,\"status\":\"CLEAR|NOT_APPLICABLE|REVIEW_REQUIRED|UNRESOLVED\",\"source_ids\":[],\"metadata_refs\":[],\"reason\":\"\"}],\"comparison_status\":\"MATCH|MISMATCH|UNRESOLVED\",\"reason\":\"\"}]}\n"
                     + json.dumps(_shared_context(payload_batch), ensure_ascii=False)
                 )
                 batch_outcomes: list[dict[str, Any]] = []
                 try:
                     if trace:
-                        trace({"kind": "artifact", "path": f"comparison/primary_section_lookup/wave_{wave_index + 1}_batch_{batch_index + 1}/model_request.json",
+                        trace({"kind": "artifact", "path": f"comparison/primary_section_lookup{role_path}/wave_{wave_index + 1}_batch_{batch_index + 1}/model_request.json",
                                "content": {"prompt": lookup_prompt}})
                     response = await _generate_model_text(provider, system, lookup_prompt, stage="primary_section_lookup", trace=trace)
                     if trace:
-                        trace({"kind": "artifact", "path": f"comparison/primary_section_lookup/wave_{wave_index + 1}_batch_{batch_index + 1}/model_response.txt",
+                        trace({"kind": "artifact", "path": f"comparison/primary_section_lookup{role_path}/wave_{wave_index + 1}_batch_{batch_index + 1}/model_response.txt",
                                "content": response})
                     found_by_id = {found["item_id"]: found for value in _parse_json(response).get("items", []) if isinstance(value, dict)
                                    if (found := _normalize_model_item_id(value)) is not None}
@@ -2387,7 +2434,7 @@ async def compare_product_summary(
             raw_model_items = [value for value in raw_model_items if value.get("item_id") != item_id]
             raw_model_items.append(updated)
         if trace:
-            trace({"kind": "artifact", "path": "comparison/primary_section_routing/coverage.json",
+            trace({"kind": "artifact", "path": f"comparison/primary_section_routing{role_path}/coverage.json",
                    "content": [{"item_id": item["item_id"], **item["primary_routing"]} for item in missing_primary_items]})
 
     if progress:
@@ -2827,6 +2874,19 @@ async def compare_product_summary(
         )
         if fallback_triggered and not fallback_selected:
             ref_status = "UNRESOLVED"
+        primary_plan = rule_input["primary_context_plan"]
+        primary_incomplete_for_match = (
+            not use_fallback_reference
+            and selected_role == primary_role
+            and not value.get("primary_routing")
+            and ref_status == "MATCH"
+            and (
+                (primary_coverage_status in {"PARTIAL", "UNKNOWN"} and len(primary_plan["batches"]) > 1)
+                or not primary_plan["coverage_complete"]
+            )
+        )
+        if primary_incomplete_for_match:
+            ref_status = "UNRESOLVED"
         comparison_basis = None
         if not rule_input["summary_candidates"]:
             status, reason_code = "NOT_CHECKED", "TARGET_FIELD_NOT_FOUND_IN_PRESET_SCOPE"
@@ -2845,7 +2905,9 @@ async def compare_product_summary(
         else:
             status, reason_code = "UNRESOLVED", "EVIDENCE_OR_COMPARISON_UNRESOLVED"
         existing_reason = (
-            (fallback_outcome.get("comparison_reason") or "补充来源已按规则完成核对。")
+            "主参考来源仅完成部分分包核验，未能确认完整上下文无遗漏或冲突，保留待复核。"
+            if primary_incomplete_for_match
+            else (fallback_outcome.get("comparison_reason") or "补充来源已按规则完成核对。")
             if fallback_selected
             else (fallback_outcome.get("reason") or "已检查补充来源，但适用性或复核条件尚待确认。")
             if (fallback_located or (not reference_evidence and fallback_triggered and fallback_outcome.get("status") not in {"NOT_PROVIDED", None} and fallback_outcome.get("reason")))
@@ -2868,13 +2930,13 @@ async def compare_product_summary(
             )
             if extra_note not in final_reason:
                 final_reason = f"{final_reason} {extra_note}".strip()
-        if item_id == "asset_allocation_chart":
+        if item_id in {"asset_allocation_chart", "regional_allocation_chart"}:
             chart_cutoffs[item_id] = _extract_chart_cutoff_date(
                 summary_fields=summary_fields,
                 summary_value=summary_value,
                 summary_evidence=summary_evidence,
                 summary_candidates=rule_input["summary_candidates"],
-                section_markers=("资产配置", "区域配置"),
+                section_markers=("区域配置",) if item_id == "regional_allocation_chart" else ("资产配置",),
             )
         elif item_id == "annual_nav_performance_chart":
             chart_cutoffs[item_id] = _extract_chart_cutoff_date(
@@ -2979,7 +3041,68 @@ async def compare_product_summary(
         )
         progress("fallback_lookup", "completed", "已完成允许的补充查找" if fallback_used else "没有触发补充查找")
         progress("comparison", "completed", "指标核对和引用校验完成")
-    _apply_chart_cutoff_year_consistency(results, chart_cutoffs)
+    if policy:
+        for item in results:
+            if item["item_id"] not in portfolio_ids:
+                continue
+            if not quarters:
+                if item["status"] not in {"NOT_CHECKED", "SKIPPED"} or item["summary"]["evidence"]:
+                    item.update(status="UNRESOLVED", comparison_status="UNRESOLVED",
+                                reason="已提供文件中没有可核验的同基金适用季报")
+                    item["reference"].update(status=item["status"], reason=item["reason"])
+                continue
+            metadata = documents[quarters[0]].get("metadata") or {}
+            cutoff = chart_cutoffs.get(item["item_id"])
+            if cutoff and cutoff.isoformat() != metadata["period_end"]:
+                item.update(status="UNRESOLVED", comparison_status="UNRESOLVED",
+                            reason=f"图表截止日 {cutoff.isoformat()} 与最新适用季报期末 {metadata['period_end']} 不一致"
+                                   f"（季报送出日 {metadata['sent_date']}）")
+                item["reference"].update(status=item["status"], reason=item["reason"])
+            elif not cutoff and item["status"] in {"MATCH", "MISMATCH"}:
+                item.update(status="UNRESOLVED", comparison_status="UNRESOLVED",
+                            reason=f"图表截止日未核验，最新适用季报期末为 {metadata['period_end']}")
+                item["reference"].update(status=item["status"], reason=item["reason"])
+
+        results.extend(prechecked.values())
+        performance_roles = performance_sources(documents, quarters)
+        requested = [("fees", "product_summary"), ("performance", "product_summary")]
+        requested.extend(("performance", role) for role in performance_roles)
+        raw_disclosures = await asyncio.gather(*(
+            extract_disclosures(
+                disclosure_provider, catalogues[role], policy, kind,
+                warnings=warnings, metadata=documents[role].get("metadata"),
+            )
+            for kind, role in requested
+        ), return_exceptions=True)
+        disclosures = {}
+        for (kind, role), extracted in zip(requested, raw_disclosures):
+            if isinstance(extracted, Exception):
+                warnings.append(f"{catalogues[role]['filename']} 的{'费用' if kind == 'fees' else '历年业绩'}原文提取未完成")
+                continue
+            if isinstance(extracted, BaseException):
+                raise extracted
+            disclosures[(kind, role)] = extracted
+        results.extend(fee_items(disclosures.get(("fees", "product_summary"), []),
+                                 documents["product_summary"].get("metadata") or {}, policy))
+        results.extend(performance_items(
+            disclosures.get(("performance", "product_summary"), []),
+            {role: disclosures.get(("performance", role), []) for role in performance_roles},
+            documents=documents, policy=policy,
+        ))
+        if trace:
+            trace({"kind": "artifact", "path": "comparison/disclosure_checks.json", "content": [
+                item for item in results if item["item_id"] in portfolio_ids
+                or item.get("reference", {}).get("role") == "fee_api"
+                or item["item_id"].startswith(policy["performance_item"])
+            ]})
+    else:
+        _apply_chart_cutoff_year_consistency(results, chart_cutoffs)
+    for item in results:
+        if not item.get("short_reason"):
+            item["short_reason"] = summarize_reason(item.get("reason"))
+        ref_entry = item.get("reference")
+        if isinstance(ref_entry, dict) and ref_entry.get("reason") and not ref_entry.get("short_reason"):
+            ref_entry["short_reason"] = summarize_reason(ref_entry.get("reason"))
     difference_count = sum(item["status"] == "MISMATCH" for item in results)
     unresolved_count = sum(item["status"] == "UNRESOLVED" for item in results)
     compared_count = sum(item["status"] in {"MATCH", "MISMATCH"} for item in results)

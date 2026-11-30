@@ -1,0 +1,152 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "precious_metal_holdings_贵金属投资明细.md",
+    "stable_rule_id": "investment.precious_metal_holdings"
+  },
+  "source_sha256": "188427d5cefc0b5da757165b8fbde085f54c489df40aa9c94814dc82c3c11b0b",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:16:24+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.precious_metal_holdings",
+    "rule_scope": "investment",
+    "display_title": "贵金属投资明细",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合核对",
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告章节中查找“贵金属投资明细”或“贵金属投资”表格，并与定期报告的同类明细核对。",
+      "preferred_sections": [
+        "贵金属投资明细",
+        "贵金属投资"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "贵金属投资明细",
+          "贵金属投资"
+        ],
+        "periodic_report": [
+          "贵金属投资明细",
+          "贵金属投资"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按贵金属代码或原文合约名称匹配行身份，保留原文行名和引用。",
+      "identity_fields": [
+        "security_code",
+        "security_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "security_name"
+      ],
+      "identity_headers": {
+        "security_code": [
+          "贵金属代码",
+          "代码"
+        ],
+        "security_name": [
+          "贵金属名称",
+          "合约名称"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对贵金属投资明细中同一基金、同一报告期末下的公允价值、占基金资产净值比例及双方实际披露的数量。",
+      "scope_conditions": [],
+      "context_checks": [
+        {
+          "label": "组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实核对",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "text"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值的比例"
+          ]
+        },
+        {
+          "field": "holding_quantity",
+          "label": "持有数量",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "持有数量",
+            "数量"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "保留原文身份、字段、页码和单元格位置，并严格区分空白、横线、零及未提取。",
+      "保留跨页续表、整张表头、行名及单位。",
+      "只有两边披露且口径一致的数值才可比较；引用不完整时保留待复核。",
+      "报告独有行和排名变化不列为差异。"
+    ],
+    "review_conditions": [
+      "在招募说明书和定期报告的投资组合报告内查找“贵金属投资明细”或“贵金属投资”章节；优先定位正文标题，不能从相似的会计附注或其他品种取表。",
+      "明确无持仓或不适用须有对应章节原文；缺少章节或列时保留待复核；没有表格时按明确无持仓原文记录披露，不从其他章节补表；无持仓覆盖该品种整体，不能把前几名当作无持仓范围。",
+      "比较范围按招募说明书实际披露的行核对，允许定期报告的明细是超集。"
+    ]
+  }
+}

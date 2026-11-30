@@ -1,0 +1,128 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "treasury_futures_国债期货投资.md",
+    "stable_rule_id": "investment.treasury_futures"
+  },
+  "source_sha256": "05f6527abca533f10e97aa4249e97f03a3a235a65b21a35f90f92bff752a0088",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:04+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.treasury_futures",
+    "rule_scope": "investment",
+    "display_title": "国债期货投资",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "在投资组合报告正文中定位并核对国债期货交易情况说明、持仓和损益明细、投资政策及投资评价等披露事实。",
+      "preferred_sections": [
+        "国债期货交易情况说明",
+        "国债期货持仓和损益明细",
+        "国债期货投资政策",
+        "国债期货投资评价"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "国债期货交易情况说明",
+          "国债期货持仓和损益明细",
+          "国债期货投资政策",
+          "国债期货投资评价"
+        ],
+        "periodic_report": [
+          "国债期货交易情况说明",
+          "国债期货持仓和损益明细",
+          "国债期货投资政策",
+          "国债期货投资评价"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按参与限制、投资政策、持仓、损益与投资评价分别核对；稳定事实键由事项、主体及必要范围构成，原文行名保留为可定位短原文。",
+      "identity_fields": [
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "仅核对双方共同披露、可以唯一对齐且有确切原文定位的国债期货披露事实；不同主体、结论口径、期间、范围、计量字段分别记录。",
+      "scope_conditions": [
+        "仅核对招募说明书与定期报告共同披露、可以唯一对齐且具有确切原文定位的国债期货事实。",
+        "单侧披露事实不报缺失差异；双方无可对应事实、口径不明或引用不足时待复核。"
+      ],
+      "context_checks": [
+        {
+          "label": "组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实交叉确认",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "保留“国债期货交易情况说明”“国债期货持仓和损益明细”“国债期货投资政策”“国债期货投资评价”的完整段落、跨页引用、列表、表注和相邻子节边界；页码仅用于定位，不表示章节结束。",
+      "每条披露事实保留页码和可定位原文；引用应原样引用可证明该事实的完整连续原文，不生成转述，并尽量覆盖从事项或行名到结论或数值的连续内容。",
+      "表格行、字段和原文值须由 PDF 文本、表格结构或 OCR 验证；续页须以重复表头或唯一续表条件确认后沿用列语义。",
+      "基金身份、报告期末等文档级事实从 document.document_info 读取；不得用文件名推断基金身份。",
+      "金额与比例使用准确十进制解析并确认分母；横线、破折号、空白、零、缺失行和未提取状态不得混同。"
+    ],
+    "review_conditions": [
+      "参与限制、投资政策、持仓、损益与投资评价须分别核对；合同明确不参与归入参与限制事实；多个子节重复同一限制只记录一次；实际参与的持仓或损益按合约和字段分别核对。",
+      "披露事实的原文意思相同判一致，明确冲突才判差异；不得把整节作为一条事实。",
+      "核对前确认双方国债期货投资范围或组合口径一致；投资范围或口径不明时待复核。"
+    ]
+  }
+}

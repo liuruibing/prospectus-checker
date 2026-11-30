@@ -217,10 +217,30 @@ def _stable_rule_identity(scope: str, filename: str) -> str:
 def _validate_plan(
     scope: str, filename: str, plan: Any, *, expected_identity: str | None = None,
 ) -> dict[str, Any]:
-    if isinstance(plan, dict) and plan.get("rule_scope") in {"current_workflow", "当前工作流"}:
+    if isinstance(plan, dict) and (
+        plan.get("rule_scope") in {"current_workflow", "当前工作流"}
+        or (scope == "investment" and plan.get("rule_scope") in {"投资组合", "投资组合核对"})
+    ):
         # Normalize the model's generic phrase for the workflow declared by
         # the request; this does not select chapter or metric behavior.
         plan = {**plan, "rule_scope": scope}
+    if scope == "product_summary" and isinstance(plan, dict):
+        comparison = plan.get("comparison")
+        fields = comparison.get("fields") if isinstance(comparison, dict) else None
+        if (
+            isinstance(fields, list)
+            and len(fields) == 1
+            and isinstance(fields[0], dict)
+            and fields[0].get("field") in {"semantic", "semantic_content", "text", "value"}
+        ):
+            canonical_field = expected_identity or _stable_rule_identity(scope, filename)
+            plan = {
+                **plan,
+                "comparison": {
+                    **comparison,
+                    "fields": [{**fields[0], "field": canonical_field}],
+                },
+            }
     try:
         validated = validate_execution_plan(
             plan, expected_identity=expected_identity or Path(filename).stem,
@@ -288,7 +308,7 @@ async def compile_rule(
         "例如用不同类型的定期报告核对招募说明书时，target_role 是 prospectus，reference_roles 是 [\"periodic_report\"]，primary_role 是 periodic_report。"
         "business_group 是从中文规则归纳出的展示与批处理分类，不参与业务判断；若当前规则或适用的公共规则（例如“业务分类”清单）已显式将该指标名称或规则标题归入某个分类，必须无条件严格选用该显式指定的分类名称，严禁按常规金融语义或习惯擅自改归其他分类；"
         "source_selection 含 primary_role、fallbacks 和 reference_document_filters；reference_document_filters 是针对参考文档事实的通用筛选列表，每项含 role、path（document. 开头）、operation、value、required，operation 只允许 equals、not_equals、contains、ends_with。每个备用 role 在 fallbacks 中只能出现一次。备用来源对象只允许 role、when、when_any、candidate_review_when_any 四项。when 是必须同时满足的自动切换条件列表（AND）；when_any 是可任选一组满足的自动切换条件列表（组间 OR，组内 AND）。如果中文规则表达‘满足任一条件即可自动切换’，必须用 when_any 表达，不能重复写同一 role。若候选必须先从备用来源原文核实其身份、合同关系、费率性质、生效日期、目标时点适用性或口径，则使用 candidate_review_when_any 打开审核，不得把同一条件组同时放入 when/when_any；候选审核条件与自动切换条件相同会被拒绝。candidate_review_when_any 只表示主来源状态满足时可以检查候选，不表示主来源未披露，也不直接选用候选；审核后，若中文规则允许且候选证据满足规则声明的身份、时点、适用范围和口径条件，执行器可以选用该候选。不得把‘主来源状态未知，不能声称已确认未披露’解释成‘不得使用通过独立审核的候选’，也不得把该流程提醒重复编译为 review_conditions 阻断候选选择。若中文规则明确允许在主来源状态未知时独立审查备用来源，则此分支只检查备用来源是否满足其自身适用性条件；不得要求先找到主来源证据、确认主来源已披露或确认其未披露。‘主来源未知时不得声称已确认未披露’属于结果表述约束，由执行器保留主来源状态并如实展示，不是备用候选的业务适用性条件，不能生成对应 review_conditions。candidate_review_when_any 只用于中文规则明确允许由备用来源自身证据建立适用性的情形。它只能包含候选检索前已能取得的条件；若中文规则允许以备用来源自身条款证明在目标文件时点仍适用，即使主来源状态为 UNRESOLVED，也必须把 primary.status equals UNRESOLVED 作为独立候选审核组加入 candidate_review_when_any。此条件只打开审核，不表示主来源未披露，也不能单独授权选择备用来源。候选审核条件与自动来源切换条件不得重复；一个备用来源可以使用自动切换条件，或使用候选审核条件，不能重复同一触发组。条件使用通用事实路径 primary.status、primary.coverage、primary.applicability、scope.fund_identity、scope.period、scope.fact_nature、scope.unit、scope.effective_time，通用 operator equals 或 matches_target，以及非空 value。primary.status 可使用 FOUND、CONFIRMED_ABSENT、UNRESOLVED、NOT_APPLICABLE；primary.coverage 可使用 COMPLETE、PARTIAL、NOT_FOUND、UNKNOWN；primary.applicability 可使用 CONFIRMED、NOT_REQUIRED、UNRESOLVED。确认主来源明确未披露时，使用 primary.status equals CONFIRMED_ABSENT；不能用空值或含糊的“已确认”条件。目标侧事实比较必须用 matches_target，不得把 target.scope.* 写成 equals 的文字值。candidate_review_when_any 的触发只打开适用性审核，不视为主来源未披露；不支持的候选适用性应拒绝编译，不能默默改成普通来源切换。没有回退来源时 fallbacks 为空数组。来源顺序和触发条件必须来自中文原文，不能从旧参数自动继承；"
-        "search_intent 含 target_description、preferred_sections（字符串数组）、preferred_sections_by_role（按文档角色提供章节语义线索的对象）、include_continuations（布尔值，默认 true 以保留跨页续接章节与表格）；"
+        "search_intent 含 target_description、preferred_sections（字符串数组，只填简短的 PDF 章节标题原文字串，必须把父章节与子章节拆分为独立元素，例如 [\"投资组合报告\", \"债券投资组合\"]，严禁拼写成带“中的”“及相关子节”的长描述句）、preferred_sections_by_role（按文档角色提供简短 PDF 章节标题子串数组的对象，同样拆分为独立标题词，禁止只留父章节而遗漏子章节标题词）、include_continuations（布尔值，默认 true 以保留跨页续接章节与表格）；"
         "row_matching 只描述逐行表格事实的行身份、层级和逐行范围；它不承载文档来源适用条件、来源先后或目标日期判断。纯段落/单一事实指标没有逐行身份与范围字段时，identity_fields、scope_fields 和其他无关行匹配字段应为空数组；绝不能把 source_selection 条件路径（例如 scope.fund_identity、scope.effective_time）写入 row_matching.scope_fields，这些条件仅能按中文规则放进 source_selection 或 comparison。row_matching 是对象，含 identity_description、identity_fields、identity_prefixes_to_ignore、scope_fields、required_scope_fields、hierarchy_fields、fallback_identity_fields、identity_headers、"
         "identity_equivalence_groups；identity_equivalence_groups 是由中文规则中明确陈述的同义项目/等价行名归纳出的列表，每项含 canonical_identity 与 equivalent_labels。"
         "只记录中文规则明确写出的等价关系，不能依据金额相同、常识猜测或文件名推断；没有明确等价描述时返回空列表。canonical_identity 与 equivalent_labels 代表同一个项目身份，运行时仍须验证唯一性及范围/层级兼容。"

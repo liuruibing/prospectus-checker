@@ -1,0 +1,160 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-30",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "asset_allocation_资产组合情况.md",
+    "stable_rule_id": "investment.asset_allocation"
+  },
+  "source_sha256": "c1afee77f26e1254eda85cdd0dd6f54d85f2e35b664b1a47200c42767fedccf3",
+  "public_rules_sha256": "4930113831185e0675565a67dc02c9c29daec93fa8614e167389b37aedda50c1",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-10T18:32:24+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.asset_allocation",
+    "rule_scope": "investment",
+    "display_title": "报告期末基金资产组合情况",
+    "business_group": "投资组合",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "招募说明书与适用定期报告中的完整基金资产组合表，包含续页、表注、父子项目和合计。",
+      "preferred_sections": [
+        "投资组合报告",
+        "报告期末基金资产组合情况"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "报告期末基金资产组合情况"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "报告期末基金资产组合情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "按资产组合项目的业务含义及上下级关系对应，不按序号或物理行匹配。优先确认双方相同的会计项目身份；无法确认时，才以原文项目名称作为补充对应依据，并须确认双方名称在各自表内唯一且父子层级相符。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "scope_fields": [],
+      "hierarchy_fields": [
+        "parent_key"
+      ],
+      "fallback_identity_fields": [
+        "label"
+      ],
+      "identity_headers": {
+        "row_key": [
+          "资产组合项目",
+          "项目名称",
+          "资产类别"
+        ]
+      },
+      "identity_equivalence_groups": [
+        {
+          "canonical_identity": "其他资产",
+          "equivalent_labels": [
+            "其他各项资产"
+          ]
+        }
+      ],
+      "target_population": "target_document",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按项目业务含义和父子层级匹配；名称差异不能单独否定同一项目身份，金额相同不能单独证明项目相同。名称补充匹配须唯一且层级相符。",
+      "scope_conditions": [
+        "确认基金身份、报告期末及投资组合范围一致。",
+        "仅使用在招募说明书披露时点之前已经披露且适用的最近一期定期报告。",
+        "纳入招募说明书实际披露的资产组合项目；定期报告多披露的项目不单独列为差异。",
+        "父子项目分别比较，不得合并。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "amount",
+          "label": "金额",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "金额",
+            "资产金额"
+          ]
+        },
+        {
+          "field": "total_assets_ratio",
+          "label": "占基金总资产比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占总资产比例",
+            "占基金总资产的比例",
+            "比例"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "两份文件均须归集完整资产组合表及可验证的 PDF 原文证据，包括续页、表注、父子项目和合计。",
+      "每个项目保留双方原始行名、父子层级、字段原文值及实际物理页坐标；续页证据坐标取自续页原文。",
+      "依据同一逻辑表中的行标识、列标题和单元格原文确认字段；续页无重复表头时，只有唯一续表候选且列数、版面结构及同表关系均可确认，才沿用前页列映射。",
+      "金额按准确十进制解析，确认单位并仅使用已确认的单位换算；比例保留原始值并确认以基金总资产为分母。",
+      "合计按原文作为普通项目行单独比较，不以自行计算值替代。",
+      "明确未持有说明须保留；横线、破折号、数值零、空白、缺失行和未提取须分别记录，不得相互等同。",
+      "表格识别及引用候选须由 PDF 文本、表格结构或 OCR 验证；不得生成未经验证的原文或坐标。"
+    ],
+    "review_conditions": [
+      "基金身份没有任何可比事实、双方身份事实冲突，或名称无法唯一确认时待复核；身份至少一项双方披露事实一致，且所有双方均披露的身份事实不得冲突。",
+      "报告期末不同则不可比；报告期末不明时待复核。",
+      "定期报告披露日期、报告期间或适用性不能确认时待复核；不得混淆披露日期、报告期间和期末日期。",
+      "基金投资组合范围不能确认一致时待复核。",
+      "项目业务身份、名称唯一性、父子层级或对应关系不能确认时待复核；不能仅凭金额相同认定项目相同。",
+      "单位、比例分母、表格结构、列关系或目标单元格证据不能确认时待复核。",
+      "横线、数值零、空白、缺失行与未提取状态无法区分时待复核，不判一致或差异。",
+      "来源或章节搜索、引用或文本提取失败不得解释为已确认未披露。",
+      "只有期间、基金身份、表结构、行列关系及全部可比字段均确认且内容相同，才判一致；结构可靠且字段确有不同，才判差异。不确定性不得写成差异。",
+      "字段状态无法映射为明确的披露值或证据时，保留复核状态，不推断数值或持有状态。"
+    ]
+  }
+}

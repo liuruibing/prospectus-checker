@@ -1,0 +1,126 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "restricted_stock_notes_股票流通受限说明.md",
+    "stable_rule_id": "investment.restricted_stock_notes"
+  },
+  "source_sha256": "bfe23dc54e7f3e16e3978eb17379f781422627dca513a91a099e5777b43cf631",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:24:43+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.restricted_stock_notes",
+    "rule_scope": "investment",
+    "display_title": "股票流通受限说明",
+    "business_group": "投资组合披露",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "search_intent": {
+      "target_description": "在招募说明书投资组合报告正文中定位股票流通受限情况说明，并与定期报告同一期末、同一范围的可定位事实逐条核对。",
+      "preferred_sections": [
+        "前十名股票中存在流通受限情况的说明",
+        "股票中存在流通受限情况"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "前十名股票中存在流通受限情况的说明",
+          "股票中存在流通受限情况"
+        ],
+        "periodic_report": [
+          "前十名股票中存在流通受限情况的说明",
+          "股票中存在流通受限情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按事项、主体及必要范围生成稳定事实键 row_key，逐条对齐双方共同披露、可唯一对齐且有确切原文定位的流通受限事实；原文行名和引用只用于证据定位，不能替代事实键。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "同一基金、同一投资组合报告期末；仅核对双方共同披露且可唯一对齐的流通受限事实。",
+      "scope_conditions": [
+        "先确认同基金及投资组合报告期末一致。",
+        "仅核对双方共同披露、可以唯一对齐且有确切原文定位的事实。",
+        "单侧事实不报缺失差异；双方无可对应事实、口径不明或引用不足时待复核。",
+        "不同主体、结论口径、期间、范围、计量字段分别记录。"
+      ],
+      "context_checks": [
+        {
+          "label": "报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条事实须保留双方页码及可定位的连续原文，引用用于证明事实本身，不得以转述替代引用。",
+      "若明确披露前十名股票不存在流通受限，按同一范围记录否定事实并对比。",
+      "存在受限情况时按证券身份及具体受限事项提取，共有且可定位的值逐项核对。",
+      "不同主体、结论口径、期间、范围、计量字段分别记录并使用稳定事实键对齐；原文行名及引用不得替代事实键。",
+      "章节内容应保留跨页正文、段落、列表、表注和相关子标题，并与 PDF 原文及物理页坐标建立可追溯关系。",
+      "每项已确认差异须保留双方证据，以支持 PDF 跳转和框选。"
+    ],
+    "review_conditions": [
+      "需结合实际标题、上下文和相邻子节确定查找位置边界，保留完整段落及跨页引用。",
+      "仅在双方共同披露、可唯一对齐且有确切原文定位时核对；双方无可对应事实、口径不明或引用不足时待复核。",
+      "陈述不存在流通受限时须按同一范围作为否定事实对比；存在受限时按证券身份及具体受限事项逐项核对，避免同一事实重复记录，不把整节当作一条事实。",
+      "原文语义相同判一致，只有明确冲突才判差异；不得将不确定性写成差异。"
+    ]
+  }
+}

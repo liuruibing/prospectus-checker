@@ -1,0 +1,151 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "asset_allocation_chart.md",
+    "stable_rule_id": "asset_allocation_chart"
+  },
+  "source_sha256": "bffb4479e60a3cd077010dcfe4bbcfabfed6af34e03a331f28204e5c49701aa3",
+  "public_rules_sha256": "ce63375744a58a9cf72b0f6df72f8c4b22f32857f6e200e11d2afeaeaf0543b5",
+  "model": "gpt-6.1-sol",
+  "compiled_at": "2026-11-13T12:06:33+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "asset_allocation_chart",
+    "rule_scope": "product_summary",
+    "display_title": "投资组合资产配置",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要投资组合资产配置图表或区域配置图表的数据截止日期、资产类别及其占基金总资产比例，并检查分项合计及规则要求的注释和截止日期一致性。",
+      "preferred_sections": [
+        "(二) 投资组合资产配置图表/区域配置图表",
+        "投资组合资产配置图表",
+        "基金的投资"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "(二) 投资组合资产配置图表/区域配置图表",
+          "投资组合资产配置图表",
+          "基金的投资",
+          "相关图表、图片识别转换后的 Markdown 数据表及注释",
+          "(三) 自基金合同生效以来基金每年的净值增长率及与同期业绩比较基准的比较"
+        ],
+        "periodic_report": [
+          "5.1 报告期末基金资产组合情况",
+          "报告期末基金资产组合情况",
+          "基金投资组合报告",
+          "结合上下文及完整表头识别章节编号或标题存在差异的资产组合表格"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "依据原文资产类别或区域分项的业务含义逐项对齐。row_key 用于稳定标识抽取行，label 保留原文名称；不得仅凭两侧行号或金额相同认定项目相同。存在目标基金或区域分项说明时，结合注释确认项目含义与对应关系。",
+      "identity_fields": [
+        "row_key",
+        "label"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "label"
+      ],
+      "identity_headers": {
+        "label": [
+          "资产类别",
+          "项目",
+          "区域"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "both_documents",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对同一数据截止时点下对应资产类别或区域分项的占基金总资产比例。数据截止日期属于本指标独立日期事实，资产类别属于行身份；金额仅用于识别规则明确允许忽略的空项。",
+      "scope_conditions": [
+        "被核对文件为产品资料概要，参考来源仅限季度报告或年度报告，不使用招募说明书或其他未列明文件补充。",
+        "仅使用报告期末与目标图表数据截止日期一致且来源时点适用的定期报告资产组合数据。",
+        "目标图表数据截止日期与参考报告期末作为独立日期事实比较，不因存在多个资产类别而重复生成日期数据行。",
+        "参考侧日期事实取定期报告 document.metadata.period_end；目标侧日期事实必须取本章节图表明确披露的数据截止日期，不以概要编制日或其他文档日期替代。",
+        "比例比较口径为占基金总资产比例，不得替换为占基金资产净值比例。",
+        "比例按百分数口径归一化，99.13% 与占比表格中的 99.13 视为一致；逐项比例按归一化数值核对，不将合计尾差例外扩展为逐项差异容忍。",
+        "忽略定期报告中金额与占比同时为“-”的空项；仅一项为“-”或数值缺失模糊时，不据此认定为空项。",
+        "双方有效披露项目均纳入核对范围；参考侧多出的非空项目不能自动忽略。",
+        "ETF 联接基金或区域配置图表须结合注释、目标基金说明或区域分项说明确认比较对象及逐项对应关系。",
+        "各指标独立核对，不设置基于文档级基金名称、基金代码或括号份额后缀差异的前置校验，也不根据文件名推断基金身份或指标内容。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "data_cutoff_date",
+          "label": "图表数据截止日期与报告期末",
+          "operation": "date",
+          "required": true,
+          "source_headers": [
+            "数据截止日期",
+            "报告期末"
+          ]
+        },
+        {
+          "field": "total_assets_percentage",
+          "label": "占基金总资产比例（%）",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金总资产的比例（%）",
+            "占基金总资产比例（%）",
+            "占基金总资产的比例",
+            "比例（%）"
+          ]
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留目标图表、图片识别转换后的 Markdown 数据表、原文标题、数据截止日期、资产类别名称、比例及相关注释的可定位原文证据。",
+      "保留定期报告报告类型、报告期末、送出日期及完整资产组合表格的原文证据，完整表格应涵盖相关表头、有效项目、续表及注释。",
+      "概要编制日期读取目标文档 document.metadata.compiled_date；定期报告送出日期读取对应参考文档 document.metadata.sent_date；定期报告期末读取对应参考文档 document.metadata.period_end。",
+      "分别记录概要编制日、报告送出日、报告期末和目标图表数据截止日期，不混用日期含义。来源送出日与概要编制日相同且均精确到日时按同日处理，不推断日内先后。",
+      "表格事实使用 module.scope 与 module.rows；每行保留稳定 row_key、原文 label、适用时的 parent_key、比例值及对应原文引用。数据截止日期作为独立事实保留，不作为行身份或逐行范围。",
+      "对忽略的定期报告空项保留原文行名及金额、占比均为“-”的单元格证据；金额不作为本规则的比较字段。",
+      "保留资产类别或区域分项的对齐依据、比例归一化前后数值及逐项比较证据，不因数值相同而推断名称等价。",
+      "保留分项合计核验所用项目、合计结果及四舍五入注释；识别组成分项与原表合计或小计，避免重复计入。",
+      "ETF 联接基金或区域配置图表保留目标基金、区域分项及相关注释的原文证据。",
+      "保留本章节图表与净值增长率及同期业绩比较基准比较图表各自明确披露的截止日期及定位证据。",
+      "区分已确认披露、已确认未披露、未找到候选、证据未核实和不适用；检索失败或图片识别失败不能表述为已确认未披露。",
+      "待复核结论写明具体原因及相关两侧截止日期；日期缺失或无法辨认时如实标明缺失或无法辨认，不补造日期。"
+    ],
+    "review_conditions": [
+      "目标图表图片未成功识别，或比例数值缺失、模糊而无法可靠读取时，标记待复核并说明受影响项目及相关两侧截止日期。",
+      "定期报告未检索到完整的报告期末基金资产组合表格，或无法核实表格完整性时，标记待复核；不得据此认定参考来源已确认未披露。",
+      "资产类别或区域分项无法依据业务含义唯一对齐，或目标基金、区域说明与注释不足以确认逐项对应关系时，标记待复核并列明未解决的对应关系。",
+      "检查实际组成分项合计是否约等于 100%。因四舍五入产生的 0.01 个百分点合计尾差结合原文注释处理，不单独判为差异；无法结合原文解释合计异常时标记待复核，不自行扩展容差。",
+      "核对本章节图表与产品资料概要净值增长率及同期业绩比较基准比较图表的截止日期；两者不一致时必须标记待复核并列明两侧日期。相关日期无法取得或辨认时，说明证据缺口并保留待复核。",
+      "仅在本指标自身原文明示冲突的不同主体，或本指标自身涉及具体代码、份额归属且依据不足时，对本指标标记待复核；不得将文档级名称、代码预检差异扩展为本指标的阻断条件。"
+    ]
+  }
+}

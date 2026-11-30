@@ -1,0 +1,110 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "risk_return.md",
+    "stable_rule_id": "risk_return"
+  },
+  "source_sha256": "0114a6181eaaca6f2542c202edc1f8c23c84eaf3675eb08e1a9bb0a9c2f0bb9b",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:41:03+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "risk_return",
+    "rule_scope": "product_summary",
+    "display_title": "风险收益特征",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要中披露的基金风险收益特征，并与适用定期报告中的基金产品说明、产品说明、基金产品概况、基金简介、基金基本情况等章节进行实质含义比较。",
+      "preferred_sections": [
+        "基金投资与净值表现",
+        "基金投资",
+        "基金产品说明",
+        "产品说明",
+        "基金产品概况",
+        "基金简介",
+        "基金基本情况"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "基金投资与净值表现",
+          "基金投资"
+        ],
+        "periodic_report": [
+          "基金产品说明",
+          "产品说明",
+          "基金产品概况",
+          "基金简介",
+          "基金基本情况"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": []
+    },
+    "row_matching": {
+      "identity_description": "本指标为单一风险收益特征披露事实，不按表格逐行身份与范围字段匹配。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "按基金风险收益特征的产品类型、风险等级或文字描述及其适用范围进行实质含义比较，不能仅凭相同标签或关键词认定完整一致。",
+      "scope_conditions": [
+        "比较范围限定为基金风险收益特征披露及其适用对象、份额、期间和生效时点。",
+        "定期报告为本指标唯一主参考来源，不自动使用招募说明书或其他未列明文件补充。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于产品资料概要编制日期",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "risk_return_characteristic",
+          "label": "风险收益特征",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "应检索产品资料概要中“基金投资与净值表现”“基金投资”等相关章节及上下文，并记录原文证据。",
+      "应检索适用定期报告中“基金产品说明”“产品说明”“基金产品概况”“基金简介”“基金基本情况”等相关章节及上下文，并记录原文证据。",
+      "应确认定期报告披露内容在概要编制时点已经可用，定期报告送出日期不得晚于产品资料概要编制日期。",
+      "应比较产品类型、风险等级或文字描述及其适用范围的实质含义；允许不改变业务含义的措辞差异。",
+      "相同标签、相同关键词、相近数值或主基金身份本身不足以证明风险收益特征完整描述一致。"
+    ],
+    "review_conditions": [
+      "基金身份、指标对象、适用份额或期间无法对应时，保留待复核并说明缺少的证据。",
+      "来源未完整检索，或原文证据不能核实风险收益特征披露及其适用范围时，保留待复核。",
+      "产品类型、风险等级或文字描述的限制条件、生效时点或适用范围无法确认时，保留待复核。",
+      "不能仅凭相同词语、相近数值或主基金身份推断完整描述一致；需结合上下文确认实质含义。"
+    ]
+  }
+}

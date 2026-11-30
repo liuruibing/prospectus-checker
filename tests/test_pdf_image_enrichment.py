@@ -231,6 +231,12 @@ def test_inject_image_sources_deduplicates_subcrops_and_suppresses_axis_fragment
     }
     extractions = [
         {
+            "asset": "assets/p4-page.png",
+            "page": 4,
+            "bbox": [0.0, 0.0, 595.0, 842.0],
+            "markdown": "整页 OCR 无法替代局部图表",
+        },
+        {
             "asset": "assets/p4-full.png",
             "page": 4,
             "bbox": [90.0, 75.0, 505.0, 317.0],
@@ -250,8 +256,14 @@ def test_inject_image_sources_deduplicates_subcrops_and_suppresses_axis_fragment
     assert "70.00%" not in remaining_texts
     assert "2016" not in remaining_texts
     assert "未识别出数值" not in remaining_texts
+    assert "整页 OCR 无法替代局部图表" not in remaining_texts
     assert any("12.71%" in t for t in remaining_texts)
     assert "(三) 最近十年基金每年的净值增长率及与同期业绩比较基准的比较图" in remaining_texts
     assert "注：基金的过往业绩不代表未来表现。" in remaining_texts
     assert "axis_1" not in chapters[0]["source_ids"]
     assert "axis_2" not in chapters[0]["source_ids"]
+
+    catalogue["reader_context"] = {"logical_units": [{"kind": "table", "source_ids": ["axis_1"]}]}
+    pages, chapters, _ = _inject_image_sources(catalogue, extractions)
+    assert any(source["source_id"] == "axis_1" for source in pages[0]["sources"])
+    assert "axis_1" in chapters[0]["source_ids"]

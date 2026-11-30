@@ -385,6 +385,9 @@ def _inject_image_sources(
         return pages, chapter_list, total
 
     chapter_by_id = {str(ch.get("section_id")): ch for ch in chapter_list if ch.get("section_id")}
+    reader = catalogue.get("reader_context") or {}
+    bound_sources = {sid for unit in reader.get("logical_units", []) if unit.get("kind") != "image"
+                     for sid in unit.get("source_ids", [])}
     doc_role = str(catalogue.get("role") or "")
     doc_filename = str(catalogue.get("filename") or "")
     updated_pages: list[dict[str, Any]] = []
@@ -394,14 +397,16 @@ def _inject_image_sources(
         if not raw_items:
             updated_pages.append(page_entry)
             continue
-        items = _deduplicate_page_extractions(raw_items)
-        chart_bboxes = [[float(v) for v in item["bbox"][:4]] for item in items]
-
         raw_sources = list(page_entry.get("sources") or [])
+        page_area = float(page_entry.get("width") or 0) * float(page_entry.get("height") or 0)
+        cropped = [item for item in raw_items if not page_area or _bbox_area(item["bbox"]) < page_area * 0.90]
+        items = _deduplicate_page_extractions(cropped if cropped and raw_sources else raw_items)
+        chart_bboxes = [[float(v) for v in item["bbox"][:4]] for item in items if item in cropped]
+
         removed_ids: set[str] = set()
         sources: list[dict[str, Any]] = []
         for src in raw_sources:
-            if _is_chart_internal_fragment(src, chart_bboxes):
+            if src.get("source_id") not in bound_sources and _is_chart_internal_fragment(src, chart_bboxes):
                 if src.get("source_id"):
                     removed_ids.add(str(src["source_id"]))
                 continue

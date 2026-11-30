@@ -1,0 +1,165 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-51",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "audit_fee.md",
+    "stable_rule_id": "audit_fee"
+  },
+  "source_sha256": "b855913349ea171d649fa8d82a51952b40f5e16557beb11c57e06fbf349bb191",
+  "public_rules_sha256": "781c2bb3638216247e11eab0e2d3f17cd68c9ee7581702087b7e9962f7ec1df1",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-16T11:37:38+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "audit_fee",
+    "rule_scope": "product_summary",
+    "display_title": "审计费用",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "费用信息",
+    "search_intent": {
+      "target_description": "核对产品资料概要中披露的审计费用金额，区分年度预估金额与本期实际发生额，并确认其费用性质与期间口径。",
+      "preferred_sections": [
+        "投资本基金涉及的费用",
+        "基金运作相关费用",
+        "基金运作费用",
+        "基金费用",
+        "基金销售相关费用"
+      ],
+      "preferred_sections_by_role": {
+        "product_summary": [
+          "投资本基金涉及的费用",
+          "基金运作相关费用",
+          "基金运作费用",
+          "基金费用",
+          "基金销售相关费用"
+        ],
+        "periodic_report": [
+          "其他费用",
+          "审计费用",
+          "审计费"
+        ],
+        "prospectus": [
+          "基金的费用与税收",
+          "基金费用与税收",
+          "基金费用"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "CONFIRMED_ABSENT"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "NOT_APPLICABLE"
+              }
+            ],
+            [
+              {
+                "fact": "primary.applicability",
+                "operator": "equals",
+                "value": "NOT_REQUIRED"
+              }
+            ]
+          ],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "审计费用为单一费用事实，不按表格行身份或逐行范围匹配。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "核对产品资料概要披露的审计费用金额与参考来源中同一期间、同一费用性质的审计费用金额是否一致。",
+      "scope_conditions": [
+        "先区分年度预估金额与本期实际发生额。",
+        "金额须对应审计费用这一费用性质。",
+        "金额须与产品资料概要所指期间一致。",
+        "单位换算后比较金额，不把其他费用合计或其他期间金额当作同一数值。",
+        "招募说明书补充时，金额须属于同一期间且费用性质、承担范围相同。"
+      ],
+      "context_checks": [],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "amount",
+          "label": "审计费用金额",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "产品资料概要中审计费用披露所在章节标题、金额、期间及费用性质原文。",
+      "定期报告费用附注中审计费用金额、期间、费用性质及报告送出日期原文。",
+      "招募说明书费用章节中审计费用金额、期间、费用性质、承担范围及版本日期原文。",
+      "单位换算依据及原文金额单位。",
+      "主来源已确认未披露或不适用的原文证据（如适用）。"
+    ],
+    "review_conditions": [
+      "须区分年度预估金额与本期实际发生额，并确认所选金额与产品资料概要所指期间一致。",
+      "须确认金额对应审计费用这一费用性质，不得将其他费用合计或其他期间金额作为同一数值。",
+      "招募说明书补充时，须核实其金额与概要所指期间、费用性质及承担范围一致；若补充金额与概要口径不一致，保留待复核。",
+      "若主来源未完整检索、原文证据不能核实，或指标自身原文指向明确冲突的不同主体、具体代码与份额归属依据不足，保留待复核并说明缺少证据。",
+      "若来源日期判断需使用产品资料概要送出日期而非编制日期，须结合送出日期与来源日期关系确认适用性。"
+    ]
+  }
+}

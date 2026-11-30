@@ -1,0 +1,153 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "convertible_bonds_in_conversion_转股期可转换债券明细.md",
+    "stable_rule_id": "investment.convertible_bonds_in_conversion"
+  },
+  "source_sha256": "43ff2891b258a469b1f37b99a463b616346e50191195e48c9813484ef4065cf4",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "deepseek-v4.1-flash",
+  "compiled_at": "2026-11-20T01:17:47+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.convertible_bonds_in_conversion",
+    "rule_scope": "investment",
+    "display_title": "转股期可转换债券明细",
+    "business_group": "投资组合核对",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "search_intent": {
+      "target_description": "在招募说明书和定期报告的投资组合报告内查找转股期可转换债券明细表，并保留整体表头、跨页续表、行名及单位。",
+      "preferred_sections": [
+        "处于转股期的可转换债券明细",
+        "转股期的可转换债券明细"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "处于转股期的可转换债券明细",
+          "转股期的可转换债券明细"
+        ],
+        "periodic_report": [
+          "处于转股期的可转换债券明细",
+          "转股期的可转换债券明细"
+        ]
+      },
+      "include_continuations": true
+    },
+    "row_matching": {
+      "identity_description": "按债券代码及市场范围匹配双方均披露且能唯一对应的转股期可转换债券行；代码缺失时仅在原文名称唯一时用名称回退对照。",
+      "identity_fields": [
+        "security_code",
+        "security_name"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [
+        "market_scope"
+      ],
+      "required_scope_fields": [
+        "market_scope"
+      ],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [
+        "security_name"
+      ],
+      "identity_headers": {
+        "security_code": [
+          "债券代码"
+        ],
+        "security_name": [
+          "债券名称"
+        ]
+      },
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "只在同基金且组合报告期末完全一致时，比较双方均披露且按原文身份唯一对应的转股期可转换债券明细行的公允价值及占基金资产净值比例。",
+      "scope_conditions": [
+        "先确认同基金、组合报告期末完全一致。",
+        "只比较双方均披露且能按原文身份唯一对应的行；双方共有行之外的记录不判缺失差异。",
+        "明确无持仓或不适用须有对应章节原文；缺少章节或列时保留待复核。",
+        "没有表格时按明确无持仓原文记录披露，不从其他章节补表。",
+        "无持仓覆盖该品种整体，不能把前几名当作无持仓的范围。"
+      ],
+      "context_checks": [
+        {
+          "label": "组合报告期末一致",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "equals",
+          "required": true
+        }
+      ],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.document_info.fund_name",
+              "reference_path": "document.document_info.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.document_info.fund_code",
+              "reference_path": "document.document_info.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "fair_value",
+          "label": "公允价值",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "公允价值"
+          ]
+        },
+        {
+          "field": "nav_ratio",
+          "label": "占基金资产净值比例",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": [
+            "占基金资产净值比例",
+            "占基金资产净值的比例"
+          ]
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "保留原文行身份、市场范围、名称回退、公允价值及占基金资产净值比例的原文值和表头。",
+      "保留每条证据的页码和单元格位置，引用尽量覆盖从行标识到目标单元格的连续内容。",
+      "严格区分空白、横线、零及未提取，不得互相替代。",
+      "保留整体表头、跨页续表、行名及单位；续页优先以重复表头确认列语义。",
+      "不得生成坐标、单元格索引或未经验证的原文；不依据相同行名或相同数值猜测拼表。"
+    ],
+    "review_conditions": [
+      "应优先定位投资组合报告正文标题；不得从相似会计附注或其他品种取表，目录标题不能直接当作正文。",
+      "代码缺失时，只有原文名称唯一才能对照；否则保留待复核。",
+      "若任一方缺少对应章节或所需列，保留待复核，不判缺失差异也不补表。",
+      "只有双方均披露、口径一致且引用完整的数值才可比较；引用不完整时保留待复核。",
+      "明确无持仓或不适用须有对应章节原文；无持仓覆盖该品种整体，不能把前几名范围当作无持仓。"
+    ]
+  }
+}

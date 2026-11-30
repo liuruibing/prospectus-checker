@@ -1,0 +1,166 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-46",
+  "rule_identity": {
+    "scope": "product_summary",
+    "filename": "custody_fee.md",
+    "stable_rule_id": "custody_fee"
+  },
+  "source_sha256": "6eac2b18853f913c13de93f12c89aceb3885df197958e384dc1274cb9a3d4b52",
+  "public_rules_sha256": "c83326b191f2098bf9984c054dcfddc759fa83c737a7283324b3e1daab22fd2f",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-11T01:10:56+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "custody_fee",
+    "rule_scope": "product_summary",
+    "display_title": "托管费率",
+    "target_role": "product_summary",
+    "reference_roles": [
+      "periodic_report",
+      "prospectus"
+    ],
+    "business_group": "费用",
+    "search_intent": {
+      "target_description": "产品资料概要中的本基金托管费年费率",
+      "preferred_sections": [
+        "费用相关内容"
+      ],
+      "preferred_sections_by_role": {
+        "periodic_report": [
+          "托管费及相关费用说明"
+        ],
+        "prospectus": [
+          "基金费用计提、标准和支付相关条款"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [
+        {
+          "role": "prospectus",
+          "when": [
+            {
+              "fact": "primary.status",
+              "operator": "equals",
+              "value": "CONFIRMED_ABSENT"
+            }
+          ],
+          "when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "NOT_APPLICABLE"
+              }
+            ]
+          ],
+          "candidate_review_when_any": [
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "UNRESOLVED"
+              }
+            ],
+            [
+              {
+                "fact": "primary.status",
+                "operator": "equals",
+                "value": "FOUND"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "row_matching": {
+      "identity_description": "单一费用事实，须确认双方披露的是托管费及相同适用对象；无逐行表格身份。",
+      "identity_fields": [],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "target_document",
+      "reference_superset_allowed": false,
+      "require_complete_source_for_missing": true
+    },
+    "comparison": {
+      "identity_description": "确认基金身份及托管费项目、适用对象相同后，比较托管费年费率。",
+      "scope_conditions": [
+        "确认双方指向同一基金及相关份额范围。",
+        "确认费用性质为托管费且适用对象相同。",
+        "招募说明书作为补充来源时，须经原文核实其与同一基金合同的关系，以及费率在概要编制时点适用。"
+      ],
+      "context_checks_by_reference_role": {
+        "periodic_report": [
+          {
+            "label": "定期报告送出日期不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.sent_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ],
+        "prospectus": [
+          {
+            "label": "招募说明书版本日期不晚于概要编制日",
+            "target_path": "document.metadata.compiled_date",
+            "reference_path": "document.metadata.version_date",
+            "operation": "reference_before_or_equal",
+            "required": true
+          }
+        ]
+      },
+      "context_checks": [],
+      "context_check_groups": [
+        {
+          "label": "基金身份事实",
+          "mode": "all_available_match",
+          "minimum_matches": 1,
+          "checks": [
+            {
+              "label": "基金名称",
+              "target_path": "document.metadata.fund_name",
+              "reference_path": "document.metadata.fund_name",
+              "operation": "text"
+            },
+            {
+              "label": "基金代码",
+              "target_path": "document.metadata.fund_code",
+              "reference_path": "document.metadata.fund_code",
+              "operation": "identifier"
+            }
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "field": "custody_fee_annual_rate",
+          "label": "托管费年费率",
+          "operation": "decimal",
+          "required": true,
+          "source_headers": []
+        }
+      ]
+    },
+    "evidence_requirements": [
+      "保留概要及所用参考来源中托管费年费率的原文证据，并核实费用性质、适用对象和适用时点。",
+      "定期报告为优先来源；仅在确认其适用于本基金且有可与概要对照的托管费年费率时用于核对。",
+      "定期报告已确认未披露该费率或该项不适用于报告时，方可转用招募说明书补充。报告检索未完成、状态未解决或证据未核实，不等同于已确认未披露。",
+      "固定比例与按基金资产净值依约定年费率计提的表述，在费用对象、年费率及适用时点相同时可按同一费率核对；不得以计提基数、计算公式或实际费用金额替代费率。",
+      "口径相同且费率相同、无相反披露时判为一致；确认口径相同但费率不同，判为差异。"
+    ],
+    "review_conditions": [
+      "基金身份、费用项目、适用对象、费率适用时点或原文证据无法确认时，保留待复核并说明缺少的信息。",
+      "招募说明书须由其条款证明费率适用于概要编制时点及同一基金合同；未核实前仅可审核候选，不得据此自动选用。",
+      "来源条款明确另定未来生效日，或存在相反披露时，招募说明书不得作为概要编制时点的依据，并应复核。",
+      "公告目录中的历史调整标题或发布日期本身不能证明费率已变更或何时生效；不得仅因出现历史调整公告而要求复核。"
+    ]
+  }
+}
