@@ -173,7 +173,27 @@ def _merge_row_into(prev_row: list[Any], next_row: list[Any]) -> list[str]:
 
 
 def merge_cross_page_continuation_rows(table_cache: dict[int, list[dict[str, Any]]]) -> None:
-    """Merge wrapped text-only continuation rows across consecutive pages in place."""
+    """Merge wrapped text-only continuation rows within tables and across consecutive pages."""
+    for tables in table_cache.values():
+        for table in tables:
+            matrix = table.get("matrix")
+            if not isinstance(matrix, list) or len(matrix) < 2:
+                continue
+            cells_by_row = table.get("cells_by_row")
+            track_cells = isinstance(cells_by_row, list) and len(cells_by_row) == len(matrix)
+            merged_matrix: list[Any] = []
+            merged_cells: list[Any] = []
+            for idx, row in enumerate(matrix):
+                if merged_matrix and _is_wrapped_continuation_row(merged_matrix[-1], row):
+                    merged_matrix[-1] = _merge_row_into(merged_matrix[-1], row)
+                    continue
+                merged_matrix.append(row)
+                if track_cells:
+                    merged_cells.append(cells_by_row[idx])
+            table["matrix"] = merged_matrix
+            if track_cells:
+                table["cells_by_row"] = merged_cells
+
     for page in sorted(table_cache):
         prev_tables = table_cache.get(page) or []
         next_tables = table_cache.get(page + 1) or []

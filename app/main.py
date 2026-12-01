@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import pymupdf as fitz
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -284,12 +284,46 @@ class _CachedStaticFiles(StaticFiles):
         return response
 
 
+def _require_admin_token(request: Request) -> None:
+    expected = os.getenv("PROSPECTUS_ADMIN_TOKEN", "").strip()
+    if not expected:
+        return
+    provided = request.headers.get("X-Admin-Token", "").strip()
+    if not provided:
+        auth = request.headers.get("Authorization", "").strip()
+        if auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="缺少或无效的管理员凭证")
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     await asyncio.to_thread(run_retention_from_env, ROOT, task_root=_task_log_root)
+    interval_hours = max(0.0, float(os.getenv("PROSPECTUS_RETENTION_INTERVAL_HOURS", "24")))
+    retention_task: asyncio.Task[None] | None = None
+    if interval_hours > 0:
+        async def _retention_loop() -> None:
+            interval_seconds = interval_hours * 3600.0
+            while True:
+                await asyncio.sleep(interval_seconds)
+                try:
+                    await asyncio.to_thread(run_retention_from_env, ROOT, task_root=_task_log_root)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    traceback.print_exc()
+
+        retention_task = asyncio.create_task(_retention_loop())
     try:
         yield
     finally:
+        if retention_task is not None:
+            retention_task.cancel()
+            try:
+                await retention_task
+            except asyncio.CancelledError:
+                pass
         shutdown_pdf_pool()
 
 
@@ -372,7 +406,7 @@ async def get_rule_file(scope: str, filename: str) -> dict:
         raise HTTPException(status_code=500, detail="读取规则文件失败") from exc
 
 
-@app.put("/api/rules/{scope}/{filename}")
+@app.put("/api/rules/{scope}/{filename}", dependencies=[Depends(_require_admin_token)])
 async def update_rule_file(scope: str, filename: str, payload: RuleUpdatePayload) -> dict:
     try:
         current = get_rule(scope, filename)
@@ -1218,13 +1252,13 @@ def _delete_job_record(job_id: str) -> None:
     AUDIT_STORE.delete_task(job_id)
 
 
-@app.delete("/api/jobs/{job_id}")
+@app.delete("/api/jobs/{job_id}", dependencies=[Depends(_require_admin_token)])
 async def delete_comparison_job(job_id: str) -> dict:
     _delete_job_record(job_id)
     return {"deleted": True, "job_id": job_id}
 
 
-@app.post("/api/jobs/batch-delete")
+@app.post("/api/jobs/batch-delete", dependencies=[Depends(_require_admin_token)])
 async def batch_delete_comparison_jobs(payload: BatchJobDeletePayload) -> dict:
     deleted_ids: list[str] = []
     skipped: list[dict[str, str]] = []

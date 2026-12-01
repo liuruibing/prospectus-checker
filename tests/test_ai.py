@@ -112,3 +112,55 @@ def test_langchain_retries_zero_input_non_json_corruption_once(monkeypatch):
     assert calls == 2
     assert result == '{"ok": true}'
     assert result.metrics["usage"]["input_tokens"] == 120
+
+
+def test_langchain_retries_429_without_holding_slot_and_fails_fast_on_400(monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("PROSPECTUS_MODEL_CONCURRENCY", "1")
+    monkeypatch.setenv("LLM_REQUEST_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("LLM_RATE_LIMIT_RETRIES", "2")
+    monkeypatch.setenv("LLM_RETRY_BASE_SECONDS", "0.05")
+    provider = ai.LangChainProvider()
+
+    class RateLimitError(Exception):
+        def __init__(self):
+            super().__init__("429 Too Many Requests")
+            self.status_code = 429
+            self.response = type("Resp", (), {"status_code": 429, "headers": {"Retry-After": "0.05"}})()
+
+    calls = 0
+
+    class RecoveringModel:
+        async def ainvoke(self, messages):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RateLimitError()
+            return type("Reply", (), {
+                "content": '{"ok": true}',
+                "usage_metadata": {"input_tokens": 50, "output_tokens": 5},
+                "response_metadata": {"finish_reason": "stop"},
+            })()
+
+    monkeypatch.setattr(provider, "build_model", lambda: RecoveringModel())
+    result = asyncio.run(provider.generate_text("只返回一个 JSON 对象", "extract"))
+    assert calls == 2
+    assert result == '{"ok": true}'
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    bad_calls = 0
+
+    class FailingModel:
+        async def ainvoke(self, messages):
+            nonlocal bad_calls
+            bad_calls += 1
+            raise BadRequestError("400 Bad Request")
+
+    monkeypatch.setattr(provider, "build_model", lambda: FailingModel())
+    with pytest.raises(BadRequestError):
+        asyncio.run(provider.generate_text("system", "bad"))
+    assert bad_calls == 1
+

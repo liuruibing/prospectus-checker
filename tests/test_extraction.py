@@ -2142,6 +2142,18 @@ def test_kv_table_value_supported_handles_mixed_and_colonless_segments():
         merged_table_cache,
         74,
     ) is False
+    assert extraction._kv_table_value_supported(
+        "1 期货品种_ NQ2603 - -",
+        "期货品种_ 股指 NQ2603 - -",
+        merged_table_cache,
+        74,
+    ) is True
+    assert extraction._kv_table_value_supported(
+        "1 期货品种_ NQ2603 - -",
+        "期货品种_ 股指 NQ9999 - -",
+        merged_table_cache,
+        74,
+    ) is False
 
 
 def test_verify_module_coalesces_stub_rows_and_recovers_prose_row_evidence():
@@ -2251,6 +2263,37 @@ def test_rule_search_aliases_strips_generic_portfolio_container_when_specific_ex
     notes_aliases = extraction._rule_search_aliases("", notes_plan, role="prospectus")
     assert "投资组合报告" not in notes_aliases
     assert "投资组合报告附注" in notes_aliases
+
+
+def test_absent_investment_fast_path_skips_when_siblings_present_and_keyword_absent():
+    plan = {
+        "rule_scope": "investment",
+        "display_title": "国债期货投资",
+        "search_intent": {"preferred_sections": ["国债期货交易情况说明"]},
+    }
+    active_rule = {"rule_id": "investment.treasury_futures", "title": "国债期货投资"}
+    sibling_contexts = {
+        "investment.asset_allocation": {"section_markdown": "..."},
+        "investment.stock_holdings": {"section_markdown": "..."},
+        "investment.bond_portfolio": {"section_markdown": "..."},
+    }
+    pages_no_kw = [{"page": 70, "text": "报告期末基金资产组合情况 股指期货投资"}]
+    res = extraction._absent_investment_fast_path(
+        "investment.treasury_futures", active_rule, "", plan, "prospectus", "investment",
+        sibling_contexts, pages_no_kw, {70},
+    )
+    assert res == ({"rule_id": "investment.treasury_futures", "found": False, "rows": [], "disclosures": []}, {})
+
+    pages_with_kw = [{"page": 70, "text": "本基金本报告期末未持有国债期货"}]
+    assert extraction._absent_investment_fast_path(
+        "investment.treasury_futures", active_rule, "", plan, "prospectus", "investment",
+        sibling_contexts, pages_with_kw, {70},
+    ) is None
+    assert extraction._absent_investment_fast_path(
+        "investment.treasury_futures", active_rule, "", plan, "prospectus", "investment",
+        {"investment.asset_allocation": {}}, pages_no_kw, {70},
+    ) is None
+
 
 
 

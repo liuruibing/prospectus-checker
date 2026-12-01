@@ -717,3 +717,39 @@ def test_process_job_evicts_completed_job_from_memory_while_preserving_store_rea
     resp = client.get(f"/api/jobs/{task_id}")
     assert resp.status_code == 200
     assert resp.json()["fund_name"] == "内存回收测试基金"
+
+
+def test_admin_token_protects_write_endpoints_when_configured(monkeypatch):
+    client = TestClient(main.app)
+
+    monkeypatch.delenv("PROSPECTUS_ADMIN_TOKEN", raising=False)
+    res_open = client.post("/api/jobs/batch-delete", json={"job_ids": ["nonexistent-id"]})
+    assert res_open.status_code == 200
+
+    monkeypatch.setenv("PROSPECTUS_ADMIN_TOKEN", "secret-123")
+    assert client.delete("/api/jobs/nonexistent-id").status_code == 401
+    assert client.post("/api/jobs/batch-delete", json={"job_ids": ["nonexistent-id"]}).status_code == 401
+    assert client.post(
+        "/api/jobs/batch-delete",
+        json={"job_ids": ["nonexistent-id"]},
+        headers={"X-Admin-Token": "wrong"},
+    ).status_code == 401
+    assert client.put(
+        "/api/rules/investment/stock_index_futures_股指期货投资.md",
+        json={"content": "x", "expected_sha256": "0" * 64},
+    ).status_code == 401
+
+    res_x = client.post(
+        "/api/jobs/batch-delete",
+        json={"job_ids": ["nonexistent-id"]},
+        headers={"X-Admin-Token": "secret-123"},
+    )
+    assert res_x.status_code == 200
+
+    res_bearer = client.post(
+        "/api/jobs/batch-delete",
+        json={"job_ids": ["nonexistent-id"]},
+        headers={"Authorization": "Bearer secret-123"},
+    )
+    assert res_bearer.status_code == 200
+

@@ -680,3 +680,28 @@ def test_merge_cross_page_continuation_rows_and_markdown_rows():
     }
     assert source_gaps({"section_markdown": md}, fake_records, rule) == []
 
+
+def test_merge_continuation_rows_handles_same_page_intra_table_wraps():
+    from app.chapter_sources import merge_cross_page_continuation_rows
+
+    p74_table = {
+        "matrix": [
+            ["序号", "衍生品类别", "衍生品名称", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+            ["1", "期货品种_", "NQ2603", "-", "-"],
+            ["", "股指", "", "", ""],
+        ],
+        "cells_by_row": [
+            [[col * 60, 10, (col + 1) * 60, 25] for col in range(5)],
+            [[col * 60, 30, (col + 1) * 60, 45] for col in range(5)],
+            [[col * 60, 45, (col + 1) * 60, 58] for col in range(5)],
+        ],
+    }
+    table_cache = {74: [p74_table]}
+    merge_cross_page_continuation_rows(table_cache)
+    assert table_cache[74][0]["matrix"] == [
+        ["序号", "衍生品类别", "衍生品名称", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+        ["1", "期货品种_股指", "NQ2603", "-", "-"],
+    ]
+    assert len(table_cache[74][0]["cells_by_row"]) == 2
+
+

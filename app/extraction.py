@@ -1468,14 +1468,16 @@ def _kv_table_value_supported(
     """Verify semicolon-delimited table-row summaries against the row quote and page table headers."""
     if not quote or not raw_value or not table_cache:
         return False
-    parts = [part.strip() for part in re.split(r"[；;|\t\n]+", raw_value) if part.strip()]
-    if len(parts) < 2:
-        return False
     matches = [item for item in _matching_table_rows(table_cache, page_number, quote) if item[1]]
     if len(matches) != 1:
         return False
     cells_row = matches[0][1]
     row_joined = matches[0][2]
+    if _contains(row_joined, raw_value):
+        return True
+    parts = [part.strip() for part in re.split(r"[；;|\t\n]+", raw_value) if part.strip()]
+    if len(parts) < 2:
+        return False
 
     def _matches_haystack(norm_haystack: str) -> bool:
         cursor = 0
@@ -2935,6 +2937,44 @@ def _deterministic_empty_module(
     }
 
 
+def _absent_investment_fast_path(
+    rule_id: str,
+    active_rule: dict[str, Any],
+    rule_text: str,
+    execution_plan: dict[str, Any] | None,
+    role: str,
+    rule_scope: str,
+    contexts: dict[str, Any],
+    pages: list[dict[str, Any]],
+    candidate_numbers: set[int] | list[int],
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Short-circuit LLM calls when an investment subsection is absent and no keyword appears."""
+    if rule_scope != "investment" or contexts.get(rule_id) or len(contexts) < 3:
+        return None
+    keywords: list[str] = []
+    for alias in _rule_search_aliases(rule_text, execution_plan, role=role):
+        norm = _normal(alias)
+        if len(norm) >= 2:
+            keywords.append(norm)
+    core_title = re.sub(
+        r"(?:投资明细|投资组合|投资|明细|组合|情况说明|附注)$",
+        "",
+        str(active_rule.get("title") or "").strip(),
+    )
+    norm_core = _normal(core_title)
+    if len(norm_core) >= 2:
+        keywords.append(norm_core)
+    if not keywords:
+        return None
+    candidate_set = set(candidate_numbers)
+    candidate_text = _normal(
+        "\n".join(str(page.get("text") or "") for page in pages if page.get("page") in candidate_set)
+    )
+    if any(keyword in candidate_text for keyword in dict.fromkeys(keywords)):
+        return None
+    return ({"rule_id": rule_id, "found": False, "rows": [], "disclosures": []}, {})
+
+
 async def _extract_chapters(
     filename, role, provider, contexts, pages, rule_texts, tables, header_maps,
     candidate_numbers, trace_callback, force_refresh, document_hash, document,
@@ -2986,6 +3026,18 @@ async def _extract_chapters(
                     details={"rule_id": rule_id, "disclosures": len(fast_empty["disclosures"])},
                 )
                 return fast_empty, {}
+        fast_absent = _absent_investment_fast_path(
+            rule_id, active_rule, rule_texts[rule_id], execution_plan,
+            role, rule_scope, contexts, pages, candidate_numbers,
+        )
+        if fast_absent is not None:
+            _trace_event(
+                trace_callback,
+                "chapter_fast_path_completed",
+                role=role,
+                details={"rule_id": rule_id, "reason": "absent_subsection_no_keyword_hit"},
+            )
+            return fast_absent
         source_mode = bool(records) and not gaps
         row_matching = active_rule.get("row_matching", {})
         declared_scope_fields = row_matching.get("scope_fields", []) if isinstance(row_matching, dict) else []
@@ -3219,7 +3271,7 @@ async def _extract_chapters(
                                          context.get("section_markdown", ""), tables, header_maps)
                 if source_mode and checked["status"] != "EXTRACTED":
                     raise ValueError("AI_EVIDENCE: 行身份、父子键或源单元格证据未通过校验，请按原文重返全部行")
-                if not source_mode and module.get("disclosures") and checked.get("completeness_warnings"):
+                if not source_mode and context and module.get("disclosures") and checked.get("completeness_warnings"):
                     raise ValueError("AI_EVIDENCE: " + " ".join(checked["completeness_warnings"]))
                 info, _ = _verify_metadata(document, pages, last_info)
                 if key and not hit and checked["status"] == "EXTRACTED":

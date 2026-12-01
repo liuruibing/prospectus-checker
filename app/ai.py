@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import random
 import shutil
 import tempfile
 import time
@@ -12,6 +13,41 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
+
+
+_TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_TRANSIENT_ERROR_NAMES = frozenset({
+    "RateLimitError", "APIConnectionError", "APITimeoutError", "InternalServerError",
+})
+
+
+def _is_transient_llm_error(exc: BaseException) -> tuple[bool, float | None]:
+    """Identify retryable 429/5xx/network LLM errors and extract optional Retry-After delay."""
+    if isinstance(exc, asyncio.TimeoutError):
+        return True, None
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status_code is None and response is not None:
+        status_code = getattr(response, "status_code", None)
+    try:
+        status_int = int(status_code) if status_code is not None else None
+    except (TypeError, ValueError):
+        status_int = None
+    if status_int is not None and status_int not in _TRANSIENT_STATUS_CODES:
+        return False, None
+    is_transient = (status_int in _TRANSIENT_STATUS_CODES) or (type(exc).__name__ in _TRANSIENT_ERROR_NAMES)
+    if not is_transient:
+        return False, None
+    retry_after: float | None = None
+    headers = getattr(response, "headers", None)
+    if headers and hasattr(headers, "get"):
+        raw_retry = headers.get("retry-after") or headers.get("Retry-After")
+        if raw_retry is not None:
+            try:
+                retry_after = max(0.5, min(30.0, float(raw_retry)))
+            except (TypeError, ValueError):
+                retry_after = None
+    return True, retry_after
 
 
 def _looks_like_json_payload(text: str) -> bool:
@@ -82,18 +118,35 @@ class LangChainProvider:
 
     async def _invoke_messages(self, messages: list[Any], *, expect_json: bool = False) -> ModelText:
         max_corrupted_retries = max(0, int(os.getenv("LLM_CORRUPTED_RETRIES", "1")))
+        max_rate_retries = max(0, int(os.getenv("LLM_RATE_LIMIT_RETRIES", "3")))
+        base_delay = max(0.05, float(os.getenv("LLM_RETRY_BASE_SECONDS", "2.0")))
         last_metrics: dict[str, Any] = {}
         text = ""
         for attempt in range(max_corrupted_retries + 1):
-            queued = time.monotonic()
-            async with self._slots:
-                async with self._start_lock:
-                    delay = self.request_interval - (time.monotonic() - self._last_start)
-                    if delay > 0:
-                        await asyncio.sleep(delay)
-                    self._last_start = time.monotonic()
-                started = time.monotonic()
-                response = await asyncio.wait_for(self.build_model().ainvoke(messages), timeout=self.timeout)
+            transient_attempt = 0
+            while True:
+                queued = time.monotonic()
+                try:
+                    async with self._slots:
+                        async with self._start_lock:
+                            delay = self.request_interval - (time.monotonic() - self._last_start)
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            self._last_start = time.monotonic()
+                        started = time.monotonic()
+                        response = await asyncio.wait_for(self.build_model().ainvoke(messages), timeout=self.timeout)
+                    break
+                except Exception as exc:
+                    transient, retry_after = _is_transient_llm_error(exc)
+                    if not transient or transient_attempt >= max_rate_retries:
+                        raise
+                    sleep_seconds = (
+                        retry_after
+                        if retry_after is not None
+                        else min(30.0, base_delay * (2 ** transient_attempt)) * random.uniform(0.75, 1.25)
+                    )
+                    transient_attempt += 1
+                    await asyncio.sleep(sleep_seconds)
             content: Any = getattr(response, "content", "")
             text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
             if not text.strip():
