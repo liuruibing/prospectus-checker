@@ -19,9 +19,9 @@ import pymupdf as fitz
 from app.domain import normalize_numeric, quoted_dates
 from app.chapter_sources import (
     ChapterCache, _centers_map_uniquely, _header_centers, bind_sources, can_use_table_fast_path,
-    column_unit, expand_table_classifications, markdown_rows, merge_source_batch_modules,
-    render_catalogue, resolve_data_columns, source_catalogue, source_catalogue_batches,
-    source_gaps, table_classification_groups,
+    column_unit, expand_table_classifications, markdown_rows, merge_cross_page_continuation_rows,
+    merge_source_batch_modules, render_catalogue, resolve_data_columns, source_catalogue,
+    source_catalogue_batches, source_gaps, table_classification_groups,
 )
 from app.pdf_worker import run_pdf
 from app.pdf_document import page_tables, require_ready, verified_conversion
@@ -263,6 +263,9 @@ def _heading_depth_at(lines: list[str], index: int) -> int | None:
     return info[1] if info else None
 
 
+_INVESTMENT_CONTAINER_ALIASES = frozenset({"投资组合报告", "基金的投资组合报告", "基金投资组合报告"})
+
+
 def _rule_search_aliases(
     rule_text: str, execution_plan: dict[str, Any] | None = None, *, role: str | None = None,
 ) -> list[str]:
@@ -273,10 +276,15 @@ def _rule_search_aliases(
         candidates = [execution_plan.get("display_title"), search.get("target_description"),
                       *(search.get("preferred_sections", []) if isinstance(search, dict) else []),
                       *(role_sections.get(role, []) if role and isinstance(role_sections, dict) else [])]
-        return list(dict.fromkeys(
+        aliases = list(dict.fromkeys(
             value.strip() for value in candidates
             if isinstance(value, str) and value.strip()
         ))
+        if execution_plan.get("rule_scope") == "investment":
+            specific = [alias for alias in aliases if alias not in _INVESTMENT_CONTAINER_ALIASES]
+            if specific:
+                return specific
+        return aliases
     return []
 
 
@@ -367,6 +375,23 @@ def _sections_from_markdown(
             for span in _heading_alias_spans(lines, index, aliases):
                 start = 0 if parse_heading(line) else span[0]
                 candidates.append((index, start, span[1], rule_id))
+    if scope == "investment" and candidates:
+        toc_re = re.compile(r"(?:\.{3,}|…{2,}|\u2026{2,})\s*\d+\s*$")
+        portfolio_headings = [
+            idx
+            for idx, line in enumerate(lines)
+            if parse_heading(line)
+            and "投资组合报告" in line
+            and "附注" not in line
+            and not toc_re.search(line.strip())
+        ]
+        rich = [h for h in portfolio_headings if len({c[3] for c in candidates if c[0] >= h}) >= 2]
+        eligible = rich or [h for h in portfolio_headings if any(c[0] >= h for c in candidates)]
+        if eligible:
+            portfolio_start = eligible[-1]
+            filtered = [c for c in candidates if c[0] >= portfolio_start]
+            if filtered:
+                candidates = filtered
 
     def score(candidate: tuple[int, int, int, str]) -> int:
         index, offset, _, rule_id = candidate
@@ -1440,35 +1465,66 @@ def _kv_table_value_supported(
     table_cache: dict[int, list[dict[str, Any]]] | None,
     page_number: int,
 ) -> bool:
-    """Verify `key:value; key:value` table-row summaries against the row quote and page table headers."""
+    """Verify semicolon-delimited table-row summaries against the row quote and page table headers."""
     if not quote or not raw_value or not table_cache:
         return False
     parts = [part.strip() for part in re.split(r"[；;|\t\n]+", raw_value) if part.strip()]
     if len(parts) < 2:
         return False
-    pairs: list[tuple[str, str]] = []
-    for part in parts:
-        split = re.split(r"[：:]", part, maxsplit=1)
-        if len(split) != 2 or not split[0].strip() or not split[1].strip():
-            return False
-        pairs.append((split[0].strip(), split[1].strip()))
-    norm_quote = _normal(quote)
-    cursor = 0
-    for _, val in pairs:
-        norm_val = _normal(val)
-        if not norm_val:
-            return False
-        pos = norm_quote.find(norm_val, cursor)
-        if pos < 0:
-            return False
-        cursor = pos + len(norm_val)
-    if cursor <= 0:
-        return False
     matches = [item for item in _matching_table_rows(table_cache, page_number, quote) if item[1]]
     if len(matches) != 1:
         return False
     cells_row = matches[0][1]
-    return all(_table_has_header_anchor(table_cache, page_number, cells_row, key) for key, _ in pairs)
+    row_joined = matches[0][2]
+
+    def _matches_haystack(norm_haystack: str) -> bool:
+        cursor = 0
+
+        def _find_after(candidate: str) -> int:
+            norm_val = _normal(candidate)
+            if not norm_val:
+                return -1
+            pos = norm_haystack.find(norm_val, cursor)
+            return pos + len(norm_val) if pos >= 0 else -1
+
+        for part in parts:
+            split = re.split(r"[：:]", part, maxsplit=1)
+            if len(split) == 2 and split[0].strip() and split[1].strip():
+                key, val = split[0].strip(), split[1].strip()
+                if _table_has_header_anchor(table_cache, page_number, cells_row, key):
+                    next_pos = _find_after(val)
+                    if next_pos > cursor:
+                        cursor = next_pos
+                        continue
+                return False
+
+            next_pos = _find_after(part)
+            if next_pos > cursor:
+                cursor = next_pos
+                continue
+
+            matched_pos = -1
+            for m in re.finditer(r"[\)）\s]+", part):
+                key = part[:m.end()].strip()
+                val = part[m.end():].strip()
+                if key and val and _table_has_header_anchor(table_cache, page_number, cells_row, key):
+                    candidate_pos = _find_after(val)
+                    if candidate_pos > cursor:
+                        matched_pos = candidate_pos
+                        break
+            if matched_pos <= cursor:
+                return False
+            cursor = matched_pos
+
+        return cursor > 0
+
+    norm_quote = _normal(quote)
+    if _matches_haystack(norm_quote):
+        return True
+    norm_row_joined = _normal(row_joined)
+    if norm_row_joined and norm_row_joined != norm_quote:
+        return _matches_haystack(norm_row_joined)
+    return False
 
 
 def _table_quote_bbox(
@@ -2154,6 +2210,40 @@ def _verify_module(
             "schema_normalization": {"identity_fields_unwrapped": 0, "identity_fields_invalid": 1},
             "evidence": [],
         }
+    def _coalesce_stub_rows(raw_rows: list[Any]) -> list[Any]:
+        populated_by_key: dict[str, dict[str, Any]] = {}
+        stubs_by_key: dict[str, list[dict[str, Any]]] = {}
+        cloned = [dict(item) if isinstance(item, dict) else item for item in raw_rows]
+        for item in cloned:
+            if not isinstance(item, dict):
+                continue
+            rk = _normal(str(item.get("row_key") or ""))
+            if not rk:
+                continue
+            item_fields = item.get("fields")
+            if isinstance(item_fields, dict) and item_fields:
+                populated_by_key.setdefault(rk, item)
+            else:
+                stubs_by_key.setdefault(rk, []).append(item)
+        for rk, target in populated_by_key.items():
+            for stub in stubs_by_key.get(rk, []):
+                if target.get("row_page") is None and stub.get("row_page") is not None:
+                    target["row_page"] = stub["row_page"]
+                if not target.get("row_quote") and stub.get("row_quote"):
+                    target["row_quote"] = stub["row_quote"]
+                if not target.get("row_label") and stub.get("row_label"):
+                    target["row_label"] = stub["row_label"]
+        coalesced: list[Any] = []
+        for item in cloned:
+            if isinstance(item, dict):
+                rk = _normal(str(item.get("row_key") or ""))
+                item_fields = item.get("fields")
+                if rk and (not isinstance(item_fields, dict) or not item_fields) and rk in populated_by_key:
+                    continue
+            coalesced.append(item)
+        return coalesced
+
+    rows = _coalesce_stub_rows(rows)
     completeness_warnings = list(raw_module.get("source_warnings") or [])
     scope_raw = raw_module.get("scope") if isinstance(raw_module.get("scope"), dict) else {}
     validated_rows = []
@@ -2249,6 +2339,19 @@ def _verify_module(
                 document, pages, section_markdown, source_pages, row_page, row_quote, row_quote,
                 table_cache=table_cache,
             )
+            if row_evidence["status"] != "LOCATED" and not row_quote:
+                located_field_ev = next(
+                    (
+                        dict(fv["evidence"])
+                        for fv in fields.values()
+                        if isinstance(fv, dict)
+                        and isinstance(fv.get("evidence"), dict)
+                        and fv["evidence"].get("status") == "LOCATED"
+                    ),
+                    None,
+                )
+                if located_field_ev is not None:
+                    row_evidence = located_field_ev
         else:
             row_evidence = _evidence(
                 document, pages,
@@ -3305,6 +3408,7 @@ async def analyze_document(
         tables_started = time.monotonic()
         native_tables = page_tables(converted)
         table_cache = {p: native_tables.get(p, []) for p in candidate_numbers}
+        merge_cross_page_continuation_rows(table_cache)
         aliases_by_rule = {
             rule["rule_id"]: _header_aliases(execution_plans.get(rule["rule_id"]))
             for rule in _rule_definitions(execution_plans, scope=rule_scope)

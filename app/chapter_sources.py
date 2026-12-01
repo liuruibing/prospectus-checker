@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import os
@@ -115,6 +116,83 @@ def _centers_map_uniquely(table: dict, centers: dict[str, float]) -> bool:
     return True
 
 
+_CONTINUATION_HEADER_OR_SUMMARY_KEYWORDS = (
+    "序号", "名称", "代码", "金额", "公允价值", "占基金", "合计", "小计", "项目", "行业类别",
+)
+
+
+def _join_wrapped_cell(prev_text: str, next_text: str) -> str:
+    left = str(prev_text or "").strip()
+    right = str(next_text or "").strip()
+    if not left:
+        return right
+    if not right:
+        return left
+    if left[-1].isascii() and left[-1].isalnum() and right[0].isascii() and right[0].isalnum():
+        return f"{left} {right}"
+    return f"{left}{right}"
+
+
+def _is_wrapped_continuation_row(prev_row: list[Any], next_row: list[Any]) -> bool:
+    """Return True when `next_row` only continues text cells of `prev_row` across a wrap/page break."""
+    if len(prev_row) != len(next_row) or len(prev_row) < 3:
+        return False
+    prev_cells = [str(cell or "").strip() for cell in prev_row]
+    next_cells = [str(cell or "").strip() for cell in next_row]
+    if not any(next_cells):
+        return False
+    dash_tokens = {"-", "—", "–", "－"}
+    numeric_cols: list[int] = []
+    has_formatted_or_dash = False
+    for idx, cell in enumerate(prev_cells):
+        if cell in dash_tokens:
+            numeric_cols.append(idx)
+            has_formatted_or_dash = True
+        elif re.fullmatch(r"[+-]?\d[\d,]*(?:\.\d+)?[%％]?", cell):
+            numeric_cols.append(idx)
+            if re.search(r"\d[\d,]*\.\d+|\d{1,3}(?:,\d{3})+|[%％]", cell):
+                has_formatted_or_dash = True
+    if not numeric_cols or not has_formatted_or_dash:
+        return False
+    if any(next_cells[idx] != "" for idx in numeric_cols):
+        return False
+    for idx, cell in enumerate(next_cells):
+        if not cell:
+            continue
+        if not prev_cells[idx]:
+            return False
+        if re.search(r"\d[\d,]*\.\d+|\d{1,3}(?:,\d{3})+|[%％]", cell):
+            return False
+        if any(keyword in cell for keyword in _CONTINUATION_HEADER_OR_SUMMARY_KEYWORDS):
+            return False
+    return True
+
+
+def _merge_row_into(prev_row: list[Any], next_row: list[Any]) -> list[str]:
+    return [_join_wrapped_cell(str(p or ""), str(n or "")) for p, n in zip(prev_row, next_row)]
+
+
+def merge_cross_page_continuation_rows(table_cache: dict[int, list[dict[str, Any]]]) -> None:
+    """Merge wrapped text-only continuation rows across consecutive pages in place."""
+    for page in sorted(table_cache):
+        prev_tables = table_cache.get(page) or []
+        next_tables = table_cache.get(page + 1) or []
+        if not prev_tables or not next_tables:
+            continue
+        prev_table = prev_tables[-1]
+        next_table = next_tables[0]
+        prev_matrix = prev_table.get("matrix")
+        next_matrix = next_table.get("matrix")
+        if not prev_matrix or not next_matrix:
+            continue
+        next_cells_by_row = next_table.get("cells_by_row")
+        while prev_matrix and next_matrix and _is_wrapped_continuation_row(prev_matrix[-1], next_matrix[0]):
+            prev_matrix[-1] = _merge_row_into(prev_matrix[-1], next_matrix[0])
+            next_matrix.pop(0)
+            if isinstance(next_cells_by_row, list) and next_cells_by_row:
+                next_cells_by_row.pop(0)
+
+
 def markdown_rows(markdown: str) -> list[list[str]]:
     class TableReader(HTMLParser):
         def __init__(self):
@@ -146,7 +224,40 @@ def markdown_rows(markdown: str) -> list[list[str]]:
         cells = [unescape(re.sub(r"</?[^>]+>|[*`]", "", cell)).strip() for cell in line.strip().strip("|").split("|")]
         if cells and not all(not cell or set(cell) <= {"-", ":"} for cell in cells):
             rows.append(cells)
-    return rows
+    merged: list[list[str]] = []
+    for row in rows:
+        if merged and _is_wrapped_continuation_row(merged[-1], row):
+            merged[-1] = _merge_row_into(merged[-1], row)
+        else:
+            merged.append(row)
+    return merged
+
+
+_SUMMARY_ROW_LABELS = {"合计", "总计", "小计", "净额", "total", "subtotal", "grandtotal"}
+
+
+def _is_summary_only_row(cells: list[Any]) -> bool:
+    for cell in cells:
+        text = normalize_text(cell)
+        if not text:
+            continue
+        if normalize_numeric(str(cell or "").strip())["kind"] in {"NUMBER", "DASH"}:
+            continue
+        cleaned = re.sub(r"[\s:：()（）\-—_]+", "", text).lower()
+        return cleaned in _SUMMARY_ROW_LABELS
+    return False
+
+
+def _normalized_row_tuple(row: list[Any]) -> tuple[str, ...]:
+    return tuple(norm for cell in row if (norm := normalize_text(cell)))
+
+
+def _row_matches_section(row: list[Any], md_row_set: set[tuple[str, ...]], plain_section: str) -> bool:
+    row_tuple = _normalized_row_tuple(row)
+    if row_tuple and row_tuple in md_row_set:
+        return True
+    joined = normalize_text("".join(str(cell) for cell in row if cell is not None))
+    return bool(joined and joined in plain_section)
 
 
 def source_catalogue(context: dict, rule: dict, tables: dict, header_maps: dict,
@@ -159,67 +270,118 @@ def source_catalogue(context: dict, rule: dict, tables: dict, header_maps: dict,
             str(context.get("section_markdown", "")).encode("utf-8")
         ).hexdigest()
     plain_section = normalize_text(re.sub(r"</?[^>]+>|[|*`]", "", context.get("section_markdown", "")))
+    md_row_counts = Counter(
+        row_tuple for md_row in md_rows if (row_tuple := _normalized_row_tuple(md_row))
+    )
+    md_row_set = set(md_row_counts)
+
+    candidates: list[tuple[int, int, dict[str, Any], dict[str, int], list[tuple[int, list[Any], dict[str, int]]]]] = []
     for source in context.get("physical_pages", []):
         page = source["physical_page"]
         for table_index, table in enumerate(tables.get(page, [])):
             mapping = header_maps.get(rule["rule_id"], {}).get(page, {}).get(table_index, {})
             if not set(rule["fields"]).issubset(mapping):
                 continue
-            # Matching a whole row avoids assigning a nearby table to this chapter.
-            if not any(
-                (
-                    any([normalize_text(cell) for cell in row if normalize_text(cell)]
-                        == [normalize_text(cell) for cell in md_row if normalize_text(cell)] for md_row in md_rows)
-                    or normalize_text("".join(str(cell) for cell in row if cell is not None)) in plain_section
-                )
-                and set(rule["fields"]).issubset(row_mapping)
-                and all(_source_value_supported(
-                    row[row_mapping[key]], rule.get("field_operations", {}).get(key, "decimal"),
-                ) for key in rule["fields"])
-                for row_index, row in enumerate(table["matrix"])
-                for row_mapping in [resolve_data_columns(table, mapping, row_index, rule["rule_id"])]
-            ):
+            valid_rows: list[tuple[int, list[Any], dict[str, int]]] = []
+            for row_index, row in enumerate(table["matrix"]):
+                row_mapping = resolve_data_columns(table, mapping, row_index, rule["rule_id"])
+                if set(rule["fields"]).issubset(row_mapping) and all(
+                    _source_value_supported(
+                        row[row_mapping[key]] if row_mapping[key] < len(row) else "",
+                        rule.get("field_operations", {}).get(key, "decimal"),
+                    )
+                    for key in rule["fields"]
+                ):
+                    valid_rows.append((row_index, row, row_mapping))
+            if valid_rows:
+                candidates.append((page, table_index, table, mapping, valid_rows))
+
+    accepted_tables: set[tuple[int, int]] = set()
+    covered_summary_joined: set[str] = set()
+    deferred_summary_tables: list[tuple[int, int, list[tuple[int, list[Any], dict[str, int]]]]] = []
+
+    for page, table_index, _table, _mapping, valid_rows in candidates:
+        non_summary = [item for item in valid_rows if not _is_summary_only_row(item[1])]
+        if non_summary:
+            # Guard against multi-row alien tables on the same PDF page matching only on a shared 合计 row.
+            if not any(_row_matches_section(row, md_row_set, plain_section) for _, row, _ in non_summary):
                 continue
-            for index, cells in enumerate(table["matrix"]):
-                row_mapping = resolve_data_columns(table, mapping, index, rule["rule_id"])
-                values = {}
-                for field in rule["fields"]:
-                    column = row_mapping.get(field)
-                    if column is None:
-                        break
-                    raw = str(cells[column] if cells[column] is not None else "").strip() if column < len(cells) else ""
-                    operation = rule.get("field_operations", {}).get(field, "decimal")
-                    if not _source_value_supported(raw, operation):
-                        break
-                    header = " ".join(str(row[column] or "") for row in table["matrix"][:3] if column < len(row))
-                    declared_unit = table.get("column_units", {}).get(rule["rule_id"], {}).get(field)
-                    unit = "%" if raw.endswith(("%", "％")) else declared_unit or column_unit(field, header)
-                    values[field] = {"raw_text": raw, "unit": unit, "page": page,
-                                     "quote": " ".join(str(cell).strip() for cell in cells if cell is not None),
-                                     "source_ref": {"table": table_index, "row": index, "mapping": row_mapping}}
-                if len(values) != len(rule["fields"]):
-                    continue
-                row_cells = table.get("cells_by_row", [])
-                cell_rects = row_cells[index] if index < len(row_cells) else []
-                valid_rects = [rect for rect in cell_rects if rect is not None and len(rect) == 4]
-                bbox = ([min(float(rect[0]) for rect in valid_rects), min(float(rect[1]) for rect in valid_rects),
-                         max(float(rect[2]) for rect in valid_rects), max(float(rect[3]) for rect in valid_rects)]
-                        if valid_rects else None)
-                source_ref = {"table": table_index, "row": index, "mapping": row_mapping}
-                common = evidence_source(
-                    document_sha256=document_sha256,
-                    document_role=document_role,
-                    page=page,
-                    source_kind="table_row",
-                    locator=f"table:{table_index}:row:{index}",
-                    raw_text=" ".join(str(cell).strip() for cell in cells if cell is not None),
-                    bbox=bbox,
-                    extra={"source_ref": source_ref},
-                )
-                source_id = common["source_id"]
-                records[source_id] = {**common, "page": page, "source_ref": source_ref,
-                                      "cells": [str(c if c is not None else "").strip() for c in cells],
-                                      "mapping": row_mapping, "fields": values}
+            accepted_tables.add((page, table_index))
+            for _, row, _ in valid_rows:
+                row_tuple = _normalized_row_tuple(row)
+                if md_row_counts.get(row_tuple, 0) > 0:
+                    md_row_counts[row_tuple] -= 1
+                if _is_summary_only_row(row):
+                    joined = normalize_text("".join(str(cell) for cell in row if cell is not None))
+                    if joined:
+                        covered_summary_joined.add(joined)
+        else:
+            deferred_summary_tables.append((page, table_index, valid_rows))
+
+    for page, table_index, valid_rows in deferred_summary_tables:
+        # Preserve genuine cross-page 合计 continuations while rejecting spilled 合计 tails from prior sections.
+        has_uncovered_summary = False
+        for _, row, _ in valid_rows:
+            row_tuple = _normalized_row_tuple(row)
+            if md_row_counts.get(row_tuple, 0) > 0:
+                has_uncovered_summary = True
+                break
+            joined = normalize_text("".join(str(cell) for cell in row if cell is not None))
+            if not md_rows and joined and joined in plain_section and joined not in covered_summary_joined:
+                has_uncovered_summary = True
+                break
+        if has_uncovered_summary:
+            accepted_tables.add((page, table_index))
+            for _, row, _ in valid_rows:
+                row_tuple = _normalized_row_tuple(row)
+                if md_row_counts.get(row_tuple, 0) > 0:
+                    md_row_counts[row_tuple] -= 1
+                joined = normalize_text("".join(str(cell) for cell in row if cell is not None))
+                if joined:
+                    covered_summary_joined.add(joined)
+
+    for page, table_index, table, mapping, valid_rows in candidates:
+        if (page, table_index) not in accepted_tables:
+            continue
+        for index, cells, row_mapping in valid_rows:
+            values = {}
+            for field in rule["fields"]:
+                column = row_mapping.get(field)
+                if column is None:
+                    break
+                raw = str(cells[column] if cells[column] is not None else "").strip() if column < len(cells) else ""
+                operation = rule.get("field_operations", {}).get(field, "decimal")
+                if not _source_value_supported(raw, operation):
+                    break
+                header = " ".join(str(row[column] or "") for row in table["matrix"][:3] if column < len(row))
+                declared_unit = table.get("column_units", {}).get(rule["rule_id"], {}).get(field)
+                unit = "%" if raw.endswith(("%", "％")) else declared_unit or column_unit(field, header)
+                values[field] = {"raw_text": raw, "unit": unit, "page": page,
+                                 "quote": " ".join(str(cell).strip() for cell in cells if cell is not None),
+                                 "source_ref": {"table": table_index, "row": index, "mapping": row_mapping}}
+            if len(values) != len(rule["fields"]):
+                continue
+            row_cells = table.get("cells_by_row", [])
+            cell_rects = row_cells[index] if index < len(row_cells) else []
+            valid_rects = [rect for rect in cell_rects if rect is not None and len(rect) == 4]
+            bbox = ([min(float(rect[0]) for rect in valid_rects), min(float(rect[1]) for rect in valid_rects),
+                     max(float(rect[2]) for rect in valid_rects), max(float(rect[3]) for rect in valid_rects)]
+                    if valid_rects else None)
+            source_ref = {"table": table_index, "row": index, "mapping": row_mapping}
+            common = evidence_source(
+                document_sha256=document_sha256,
+                document_role=document_role,
+                page=page,
+                source_kind="table_row",
+                locator=f"table:{table_index}:row:{index}",
+                raw_text=" ".join(str(cell).strip() for cell in cells if cell is not None),
+                bbox=bbox,
+                extra={"source_ref": source_ref},
+            )
+            source_id = common["source_id"]
+            records[source_id] = {**common, "page": page, "source_ref": source_ref,
+                                  "cells": [str(c if c is not None else "").strip() for c in cells],
+                                  "mapping": row_mapping, "fields": values}
     return records
 
 

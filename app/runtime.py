@@ -621,9 +621,15 @@ async def _compare_semantic_facts(context, prospectus, periodic_report, snapshot
                     return (rule_id, exact_pairs) if exact_pairs else (rule_id, None)
                 i, j, status = entry.get("target_id"), entry.get("reference_id"), entry.get("status")
                 if (type(i) is not int or type(j) is not int or i not in rem_targets or j not in rem_references
-                        or i in used_targets or j in used_references
                         or status not in {"MATCH", "MISMATCH", "UNRESOLVED"}):
                     return (rule_id, exact_pairs) if exact_pairs else (rule_id, None)
+                if i in used_targets or j in used_references:
+                    if status == "MISMATCH":
+                        pairs = [
+                            (pi, pj, "MISMATCH" if pi == i or pj == j else pst)
+                            for pi, pj, pst in pairs
+                        ]
+                    continue
                 used_targets.add(i)
                 used_references.add(j)
                 pairs.append((i, j, status))

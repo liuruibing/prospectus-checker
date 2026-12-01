@@ -524,3 +524,159 @@ def test_table_fast_path_supports_generic_identity_fields():
     bound = bind_sources(expanded, records, generic_rule)
     assert bound["source_warnings"] == []
     assert len(bound["rows"]) == 41
+
+
+def test_source_catalogue_excludes_same_page_alien_table_sharing_total_row_and_keeps_real_continuation():
+    rule = INDUSTRY_RULE
+    fair_value_field = next(field for field, label in rule["fields"].items() if "公允价值" in label)
+    ratio_field = next(field for field, label in rule["fields"].items() if "比例" in label)
+
+    def make_table(rows):
+        cell_rows = [
+            [[col * 100, row_idx * 20, (col + 1) * 100, (row_idx + 1) * 20] for col in range(3)]
+            for row_idx in range(len(rows))
+        ]
+        return {"matrix": rows, "columns": 3, "cells_by_row": cell_rows, "page_width": 300}
+
+    # Case 1: Page 8 has 5.2 Country table ending with identical 合计 row + 5.3 Industry table
+    alien_country_table = make_table([
+        ["国家（地区）", "公允价值（人民币元）", "占基金资产净值比例（%）"],
+        ["美国", "9,035,994,303.10", "92.39"],
+        ["合计", "9,035,994,303.10", "92.39"],
+    ])
+    spilled_prior_total = make_table([
+        ["合计", "9,035,994,303.10", "92.39"],
+    ])
+    industry_table = make_table([
+        ["行业类别", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+        ["能源", "43,764,923.36", "0.45"],
+        ["合计", "9,035,994,303.10", "92.39"],
+    ])
+    tables = {8: [alien_country_table, spilled_prior_total, industry_table]}
+    maps = {
+        rule["rule_id"]: {
+            8: {
+                0: {fair_value_field: 1, ratio_field: 2},
+                1: {fair_value_field: 1, ratio_field: 2},
+                2: {"industry_name": 0, fair_value_field: 1, ratio_field: 2},
+            }
+        }
+    }
+    context = {
+        "physical_pages": [{"physical_page": 8}],
+        "section_markdown": (
+            "## 5.3 报告期末按行业分类的股票投资组合\n"
+            "|行业类别|公允价值（人民币元）|占基金资产净值比例(%)|\n"
+            "|能源|43,764,923.36|0.45|\n"
+            "|合计|9,035,994,303.10|92.39|"
+        ),
+    }
+    sources = source_catalogue(context, rule, tables, maps, "doc-hash-1")
+    assert len(sources) == 2
+    assert [s["cells"][0] for s in sources.values()] == ["能源", "合计"]
+    assert all(s["source_ref"]["table"] == 2 for s in sources.values())
+
+    # Case 2: Genuine 1-row cross-page 合计 continuation on Page 9 whose 合计 row is NOT in table 0
+    page8_body = make_table([
+        ["行业类别", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+        ["能源", "43,764,923.36", "0.45"],
+    ])
+    page9_total = make_table([
+        ["合计", "9,035,994,303.10", "92.39"],
+    ])
+    tables2 = {8: [page8_body], 9: [page9_total]}
+    maps2 = {
+        rule["rule_id"]: {
+            8: {0: {"industry_name": 0, fair_value_field: 1, ratio_field: 2}},
+            9: {0: {fair_value_field: 1, ratio_field: 2}},
+        }
+    }
+    context2 = {
+        "physical_pages": [{"physical_page": 8}, {"physical_page": 9}],
+        "section_markdown": context["section_markdown"],
+    }
+    sources2 = source_catalogue(context2, rule, tables2, maps2, "doc-hash-2")
+    assert len(sources2) == 2
+    assert [(s["page"], s["cells"][0]) for s in sources2.values()] == [(8, "能源"), (9, "合计")]
+
+
+def test_merge_cross_page_continuation_rows_and_markdown_rows():
+    from app.chapter_sources import markdown_rows, merge_cross_page_continuation_rows
+
+    p73_table = {
+        "matrix": [
+            ["序号", "公司名称(英文)", "公司名称(中文)", "证券代码", "所在证券市场", "所属国家（地区）", "数量(股)", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+            ["7 ", "ALPHABET ", "谷歌", "GOOGL ", "美国 ", "美国 ", "149,228 ", "328,303,748.88 ", "3.36 "],
+        ],
+        "cells_by_row": [
+            [[col * 50, 0, (col + 1) * 50, 20] for col in range(9)],
+            [[col * 50, 700, (col + 1) * 50, 720] for col in range(9)],
+        ],
+    }
+    p74_table = {
+        "matrix": [
+            ["", "INC-CL A ", "公司 ", "US ", "", "", "", "", ""],
+            ["8 ", "ALPHABET INC-CL C ", "谷歌公司 ", "GOOG US ", "美国 ", "美国 ", "138,697 ", "305,915,296.02 ", "3.13 "],
+        ],
+        "cells_by_row": [
+            [[col * 50, 50, (col + 1) * 50, 70] for col in range(9)],
+            [[col * 50, 75, (col + 1) * 50, 95] for col in range(9)],
+        ],
+    }
+    table_cache = {73: [p73_table], 74: [p74_table]}
+    merge_cross_page_continuation_rows(table_cache)
+
+    assert table_cache[73][0]["matrix"][-1] == [
+        "7", "ALPHABET INC-CL A", "谷歌公司", "GOOGL US", "美国", "美国", "149,228", "328,303,748.88", "3.36"
+    ]
+    assert len(table_cache[74][0]["matrix"]) == 1
+    assert table_cache[74][0]["matrix"][0][0].strip() == "8"
+    assert len(table_cache[74][0]["cells_by_row"]) == 1
+
+    # Negative case: repeated header row or numeric continuation row on next page must not merge
+    neg_cache = {
+        1: [{
+            "matrix": [["1", "NVIDIA CORP", "NVDA US", "100.00", "5.00"]],
+            "cells_by_row": [[[col * 50, 700, (col + 1) * 50, 720] for col in range(5)]],
+        }],
+        2: [{
+            "matrix": [
+                ["序号", "公司名称", "代码", "金额", "占比"],
+                ["2", "APPLE INC", "AAPL US", "200.00", "6.00"],
+            ],
+            "cells_by_row": [
+                [[col * 50, 50, (col + 1) * 50, 70] for col in range(5)],
+                [[col * 50, 75, (col + 1) * 50, 95] for col in range(5)],
+            ],
+        }],
+    }
+    merge_cross_page_continuation_rows(neg_cache)
+    assert len(neg_cache[2][0]["matrix"]) == 2
+    assert neg_cache[1][0]["matrix"][0][1] == "NVIDIA CORP"
+
+    # Markdown HTML <tr> wrapped continuation rows merge identically and report no source_gaps
+    md = (
+        "<table>"
+        "<tr><td>7</td><td>ALPHABET</td><td>谷歌</td><td>GOOGL</td><td>美国</td><td>美国</td><td>149,228</td><td>328,303,748.88</td><td>3.36</td></tr>"
+        "<tr><td></td><td>INC-CL A</td><td>公司</td><td>US</td><td></td><td></td><td></td><td></td><td></td></tr>"
+        "</table>"
+    )
+    rows = markdown_rows(md)
+    assert rows == [["7", "ALPHABET INC-CL A", "谷歌公司", "GOOGL US", "美国", "美国", "149,228", "328,303,748.88", "3.36"]]
+    rule = {
+        "rule_id": "investment.stock_holdings",
+        "fields": ("holding_quantity", "fair_value", "nav_ratio"),
+        "field_operations": {"holding_quantity": "decimal", "fair_value": "decimal", "nav_ratio": "decimal"},
+    }
+    fake_records = {
+        "s1": {
+            "cells": rows[0],
+            "fields": {
+                "holding_quantity": {"raw_text": "149,228"},
+                "fair_value": {"raw_text": "328,303,748.88"},
+                "nav_ratio": {"raw_text": "3.36"},
+            },
+        }
+    }
+    assert source_gaps({"section_markdown": md}, fake_records, rule) == []
+

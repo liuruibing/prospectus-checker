@@ -2075,3 +2075,120 @@ def test_generic_compare_marks_both_sides_not_disclosed_as_not_applicable():
     res = module_result(compare_documents(left_doc, right_doc), "investment.treasury_futures")
     assert res["status"] == "NOT_APPLICABLE"
     assert res["differences"] == []
+
+
+def test_qdii_scope_aliases_and_wrapped_security_codes_align_cleanly():
+    left_stock = {
+        "row_key": "MSFT US", "label": "MICROSOFT CORP",
+        "security_code": "MSFT US", "security_name": "MICROSOFT CORP",
+        "market_scope": "US", "investment_scope": "index",
+        "fields": {
+            "security_name": value("MICROSOFT CORP"),
+            "holding_quantity": value("100", "股"),
+            "fair_value": value("1000.00", "元"),
+            "nav_ratio": value("1.50", "%"),
+        },
+    }
+    right_stock = {
+        **left_stock,
+        "row_key": "US MSFT",
+        "security_code": "US MSFT",
+        "market_scope": "美国",
+        "investment_scope": "指数投资",
+    }
+    res_stock = module_result(
+        compare_documents(document(stock_rows=[left_stock]), document(stock_rows=[right_stock])),
+        "investment.stock_holdings",
+    )
+    assert res_stock["status"] == "MATCH"
+
+    # Unsplit single GICS industry table with market_scope="all" and 合计 label aligns cleanly,
+    # while market_scope="unknown" still stays UNRESOLVED and domestic vs hk_connect stay separate.
+    left_ind = [
+        {"row_key": "total", "label": "合计", "market_scope": "all", "investment_scope": "index",
+         "fields": {"fair_value": value("9000.00", "元"), "nav_ratio": value("92.39", "%")}},
+        {"row_key": "it", "label": "信息技术", "industry_name": "信息技术", "market_scope": "all", "investment_scope": "index",
+         "fields": {"fair_value": value("4000.00", "元"), "nav_ratio": value("48.96", "%")}},
+    ]
+    right_ind = [
+        {"row_key": "sum", "label": "合计", "market_scope": "all", "investment_scope": "指数投资",
+         "fields": {"fair_value": value("9000.00", "元"), "nav_ratio": value("92.39", "%")}},
+        {"row_key": "信息技术", "label": "信息技术", "industry_name": "信息技术", "market_scope": "all", "investment_scope": "指数投资",
+         "fields": {"fair_value": value("4000.00", "元"), "nav_ratio": value("48.96", "%")}},
+    ]
+    res_ind = module_result(
+        compare_documents(document(industry_rows=left_ind), document(industry_rows=right_ind)),
+        "investment.industry_stock_portfolio",
+    )
+    assert res_ind["status"] == "MATCH"
+
+
+def test_compare_semantic_facts_handles_one_to_many_duplicate_entries():
+    import asyncio
+    import json
+    from app.runtime import WorkflowContext, _compare_semantic_facts
+
+    class DuplicatePairProvider:
+        def __init__(self, second_status: str):
+            self.second_status = second_status
+
+        async def generate_text(self, *args, **kwargs):
+            return json.dumps({
+                "results": [
+                    {"target_id": 0, "reference_id": 0, "status": "MATCH"},
+                    {"target_id": 0, "reference_id": 1, "status": self.second_status},
+                ]
+            })
+
+    plan = {
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "context_checks": [],
+            "context_checks_by_reference_role": {},
+            "context_check_groups": [],
+            "fields": [{"field": "disclosure_fact", "operation": "semantic", "source_headers": []}],
+        },
+    }
+    q0 = "期末净额为零。公允价值变动为-766,058.83元。"
+    r0 = "期末公允价值以抵销后净额列报，净额为零。"
+    r1 = "期货投资公允价值变动金额为人民币-766,058.83元。"
+    left_doc = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [{
+                "label": "注",
+                "fields": {"disclosure_fact": {"raw_text": q0, "evidence": {"status": "LOCATED", "page": 75, "quote": q0}}},
+            }],
+        }],
+    }
+    right_doc = {
+        "document_info": {},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [
+                {"label": "期末净额", "fields": {"disclosure_fact": {"raw_text": r0, "evidence": {"status": "LOCATED", "page": 10, "quote": r0}}}},
+                {"label": "公允价值变动", "fields": {"disclosure_fact": {"raw_text": r1, "evidence": {"status": "LOCATED", "page": 10, "quote": r1}}}},
+            ],
+        }],
+    }
+
+    snapshot = {"execution_plans": {"investment.stock_index_futures": plan}, "rule_texts": {"investment.stock_index_futures": ""}}
+    pairs_match = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=DuplicatePairProvider("MATCH")),
+        left_doc,
+        right_doc,
+        snapshot,
+    ))
+    assert pairs_match == {"investment.stock_index_futures": [(0, 0, "MATCH")]}
+
+    pairs_mismatch = asyncio.run(_compare_semantic_facts(
+        WorkflowContext(input_val={}, provider=DuplicatePairProvider("MISMATCH")),
+        left_doc,
+        right_doc,
+        snapshot,
+    ))
+    assert pairs_mismatch == {"investment.stock_index_futures": [(0, 0, "MISMATCH")]}
+

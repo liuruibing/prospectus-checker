@@ -2022,3 +2022,236 @@ def test_header_column_maps_binds_qdii_stock_holdings_headers():
     assert maps["investment.stock_holdings"][73][0]["holding_quantity"] == 6
     assert maps["investment.stock_holdings"][73][0]["fair_value"] == 7
     assert maps["investment.stock_holdings"][73][0]["nav_ratio"] == 8
+
+
+def test_investment_scope_ignores_strategy_section_and_matches_qdii_derivatives_heading():
+    rule_texts, execution_plans, _ = load_investment_rule_definitions()
+    prospectus_md = """# 五、基金的投资
+
+## 投资策略
+
+### 3、股指期货投资策略
+本基金投资股指期货将根据风险管理的原则，主要选择流动性好、交易活跃的股指期货合约。
+
+# 九、基金的投资组合报告
+
+### 1、报告期末基金资产组合情况
+| 项目 | 金额(元) |
+| 合计 | 100 |
+
+### 8、报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细
+| 序号 | 衍生品类别 | 衍生品名称 | 公允价值（人民币元） | 占基金资产净值比例（%） |
+| 1 | 期货品种_股指 | NQ2603 | - | - |
+注：截至2025年12月31日，本基金持有的股指期货投资收益为-766,058.83元。
+"""
+    prospectus_sections = extraction._anydoc_sections(
+        prospectus_md,
+        rule_texts,
+        execution_plans,
+        scope="investment",
+        role="prospectus",
+    )
+    sif_prospectus = prospectus_sections["investment.stock_index_futures"]
+    assert "前五名金融衍生品投资明细" in sif_prospectus
+    assert "股指期货投资策略" not in sif_prospectus
+    assert "NQ2603" in sif_prospectus
+
+    periodic_md = """# §5 投资组合报告
+
+## 5.1 报告期末基金资产组合情况
+| 项目 | 金额(元) |
+| 合计 | 100 |
+
+## 5.8 报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细
+| 序号 | 衍生品类别 | 衍生品名称 | 公允价值（人民币元） | 占基金资产净值比例（%） |
+| 1 | 期货品种_股指 | NQ2603 | - | - |
+注：截至2025年12月31日，本基金持有的股指期货投资收益为-766,058.83元。
+"""
+    periodic_sections = extraction._anydoc_sections(
+        periodic_md,
+        rule_texts,
+        execution_plans,
+        scope="investment",
+        role="periodic_report",
+    )
+    sif_periodic = periodic_sections["investment.stock_index_futures"]
+    assert "5.8 报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细" in sif_periodic
+    assert "NQ2603" in sif_periodic
+
+
+def test_kv_table_value_supported_handles_mixed_and_colonless_segments():
+    table_cache = {
+        74: [{
+            "matrix": [
+                ["序号", "衍生品类别", "衍生品名称", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+                ["1", "期货品种_", "NQ2603", "-", "-"],
+            ],
+            "cells_by_row": [
+                [[10, 10, 40, 25], [40, 10, 120, 25], [120, 10, 200, 25], [200, 10, 320, 25], [320, 10, 440, 25]],
+                [[10, 30, 40, 45], [40, 30, 120, 45], [120, 30, 200, 45], [200, 30, 320, 45], [320, 30, 440, 45]],
+            ],
+        }]
+    }
+    quote = "1 期货品种_ NQ2603 - -"
+    assert extraction._kv_table_value_supported(
+        quote,
+        "NQ2603；公允价值（人民币元）-；占基金资产净值比例(%) -",
+        table_cache,
+        74,
+    ) is True
+    assert extraction._kv_table_value_supported(
+        quote,
+        "衍生品名称：NQ2603；公允价值（人民币元）：-",
+        table_cache,
+        74,
+    ) is True
+    assert extraction._kv_table_value_supported(
+        quote,
+        "NQ2603；不存在列名 -",
+        table_cache,
+        74,
+    ) is False
+    assert extraction._kv_table_value_supported(
+        quote,
+        "NQ2603；公允价值（人民币元）999",
+        table_cache,
+        74,
+    ) is False
+
+    merged_table_cache = {
+        74: [{
+            "matrix": [
+                ["序号", "衍生品类别", "衍生品名称", "公允价值（人民币元）", "占基金资产净值比例(%)"],
+                ["1", "期货品种_股指", "NQ2603", "-", "-"],
+            ],
+            "cells_by_row": [
+                [[10, 10, 40, 25], [40, 10, 120, 25], [120, 10, 200, 25], [200, 10, 320, 25], [320, 10, 440, 25]],
+                [[10, 30, 40, 45], [40, 30, 120, 45], [120, 30, 200, 45], [200, 30, 320, 45], [320, 30, 440, 45]],
+            ],
+        }]
+    }
+    assert extraction._kv_table_value_supported(
+        "1 期货品种_ NQ2603 - - 股指",
+        "1；期货品种_股指；NQ2603；-；-",
+        merged_table_cache,
+        74,
+    ) is True
+    assert extraction._kv_table_value_supported(
+        "1 期货品种_ NQ2603 - - 股指",
+        "1；期货品种_股指；NQ9999；-；-",
+        merged_table_cache,
+        74,
+    ) is False
+
+
+def test_verify_module_coalesces_stub_rows_and_recovers_prose_row_evidence():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    quote1 = "1 Futures NQ2603 - -"
+    quote2 = "Other derivative futures fair value offset net amount is zero."
+    page.insert_text((72, 100), quote1)
+    page.insert_text((72, 140), quote2)
+
+    pages = [{
+        "page": 1,
+        "text": page.get_text(),
+        "width": 595.0,
+        "height": 842.0,
+    }]
+    section_markdown = f"<!-- source-pages: 1 -->\n# 8、前五名金融衍生品投资明细\n{quote1}\n{quote2}\n"
+    _, plans, _ = load_investment_rule_definitions()
+    base_rule = next(
+        r for r in extraction._rule_definitions(plans, scope="investment")
+        if r["rule_id"] == "investment.stock_index_futures"
+    )
+    rule = extraction._rule_for_execution_plan(base_rule, plans["investment.stock_index_futures"])
+    raw_module = {
+        "rule_id": "investment.stock_index_futures",
+        "found": True,
+        "applicability": {"status": "APPLICABLE"},
+        "scope": {"disclosure_scope": "top_n", "limit": 5},
+        "rows": [
+            # Stub with row_page/row_quote and empty fields
+            {
+                "row_label": "NQ2603",
+                "row_key": "holding|期货品种_股指|NQ2603",
+                "row_page": 1,
+                "row_quote": quote1,
+            },
+            # Matching populated row without row_page/row_quote
+            {
+                "row_label": "NQ2603",
+                "row_key": "holding|期货品种_股指|NQ2603",
+                "fields": {
+                    "disclosure_fact": {
+                        "raw_text": "1；NQ2603；-；-",
+                        "page": 1,
+                        "quote": quote1,
+                    }
+                },
+            },
+            # Prose row without row_page/row_quote but with LOCATED field evidence
+            {
+                "row_label": "期货持仓净额",
+                "row_key": "note|抵销净额列报",
+                "fields": {
+                    "disclosure_fact": {
+                        "raw_text": quote2,
+                        "page": 1,
+                        "quote": quote2,
+                    }
+                },
+            },
+        ],
+        "disclosures": [],
+    }
+    verified = extraction._verify_module(
+        doc,
+        pages,
+        raw_module,
+        rule,
+        "",
+        {1},
+        section_markdown,
+        {},
+        {},
+    )
+    doc.close()
+    assert verified["status"] == "EXTRACTED"
+    assert len(verified["rows"]) == 2
+    assert [r["row_key"] for r in verified["rows"]] == ["holding|期货品种_股指|NQ2603", "note|抵销净额列报"]
+    assert all(r["row_evidence"]["status"] == "LOCATED" for r in verified["rows"])
+    assert all(r["fields"]["disclosure_fact"]["evidence"]["status"] == "LOCATED" for r in verified["rows"])
+
+
+def test_rule_search_aliases_strips_generic_portfolio_container_when_specific_exists():
+    plan = {
+        "rule_scope": "investment",
+        "display_title": "国债期货投资",
+        "search_intent": {
+            "target_description": "国债期货投资事实",
+            "preferred_sections": ["投资组合报告", "国债期货交易情况说明"],
+            "preferred_sections_by_role": {"periodic_report": ["投资组合报告", "国债期货持仓和损益明细"]},
+        },
+    }
+    aliases = extraction._rule_search_aliases("", plan, role="periodic_report")
+    assert "投资组合报告" not in aliases
+    assert "国债期货交易情况说明" in aliases
+    assert "国债期货持仓和损益明细" in aliases
+
+    notes_plan = {
+        "rule_scope": "investment",
+        "display_title": "投资组合报告附注",
+        "search_intent": {
+            "preferred_sections": ["投资组合报告", "投资组合报告附注"],
+        },
+    }
+    notes_aliases = extraction._rule_search_aliases("", notes_plan, role="prospectus")
+    assert "投资组合报告" not in notes_aliases
+    assert "投资组合报告附注" in notes_aliases
+
+
+
+

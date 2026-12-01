@@ -34,6 +34,18 @@ _PROTOCOL_SCOPE_ALIASES = {
     "overseas": "境外",
     "foreign": "境外",
     "境外投资": "境外",
+    "us": "美国",
+    "usa": "美国",
+    "unitedstates": "美国",
+    "hk": "中国香港",
+    "hongkong": "中国香港",
+    "香港": "中国香港",
+    "uk": "英国",
+    "unitedkingdom": "英国",
+    "jp": "日本",
+    "japan": "日本",
+    "cn": "中国",
+    "china": "中国",
     "index": "指数投资",
     "passive": "指数投资",
     "指数": "指数投资",
@@ -303,7 +315,16 @@ def _row_identity_value(row: dict[str, Any], field: str, matching: dict[str, Any
     if field in {"label", "row_label"}:
         return _canonical_row_name(value if value is not None else row.get("label"), matching)
     operation = "identifier" if field.endswith(("_code", "_id")) else "text"
-    return _generic_normalize_identity(value, operation)
+    normalized = _generic_normalize_identity(value, operation)
+    if operation == "identifier" and value is not None:
+        raw_tokens = [
+            _generic_normalize_identity(token, "identifier")
+            for token in re.split(r"\s+", unicodedata.normalize("NFKC", str(value)).strip())
+        ]
+        raw_tokens = [token for token in raw_tokens if token]
+        if len(raw_tokens) > 1:
+            return " ".join(sorted(raw_tokens))
+    return normalized
 
 
 def _identifier_tokens(value: Any) -> set[str]:

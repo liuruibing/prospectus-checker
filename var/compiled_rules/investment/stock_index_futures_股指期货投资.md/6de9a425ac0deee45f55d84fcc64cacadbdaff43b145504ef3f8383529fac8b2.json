@@ -1,0 +1,128 @@
+{
+  "protocol_version": "zh-rule-plan-v3",
+  "prompt_version": "rule-interpretation-53",
+  "rule_identity": {
+    "scope": "investment",
+    "filename": "stock_index_futures_股指期货投资.md",
+    "stable_rule_id": "investment.stock_index_futures"
+  },
+  "source_sha256": "6de9a425ac0deee45f55d84fcc64cacadbdaff43b145504ef3f8383529fac8b2",
+  "public_rules_sha256": "8da89e3deae67e78f72f4718e2af13c133caa50474a520a2317313a5149c3a6d",
+  "model": "gpt-6-luna",
+  "compiled_at": "2026-11-30T03:21:19+00:00",
+  "execution_plan": {
+    "protocol_version": 2,
+    "rule_identity": "investment.stock_index_futures",
+    "rule_scope": "investment",
+    "display_title": "股指期货投资",
+    "target_role": "prospectus",
+    "reference_roles": [
+      "periodic_report"
+    ],
+    "business_group": "投资组合",
+    "search_intent": {
+      "target_description": "股指期货投资事实",
+      "preferred_sections": [
+        "投资组合报告",
+        "股指期货交易情况说明",
+        "股指期货持仓和损益明细",
+        "股指期货的投资政策",
+        "股指期货投资政策",
+        "金融衍生品投资明细",
+        "前五名金融衍生品投资明细",
+        "报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细"
+      ],
+      "preferred_sections_by_role": {
+        "prospectus": [
+          "投资组合报告",
+          "股指期货交易情况说明",
+          "股指期货持仓和损益明细",
+          "股指期货的投资政策",
+          "股指期货投资政策",
+          "金融衍生品投资明细",
+          "前五名金融衍生品投资明细",
+          "报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细"
+        ],
+        "periodic_report": [
+          "投资组合报告",
+          "股指期货交易情况说明",
+          "股指期货持仓和损益明细",
+          "股指期货的投资政策",
+          "股指期货投资政策",
+          "金融衍生品投资明细",
+          "前五名金融衍生品投资明细",
+          "报告期末按公允价值占基金资产净值比例大小排名的前五名金融衍生品投资明细"
+        ]
+      },
+      "include_continuations": true
+    },
+    "source_selection": {
+      "primary_role": "periodic_report",
+      "fallbacks": [],
+      "reference_document_filters": []
+    },
+    "row_matching": {
+      "identity_description": "按事项类型与规范主体生成稳定事实键，对齐同一参与限制、投资政策、具体持仓、损益或附注事实；不按原始子节编号机械匹配。",
+      "identity_fields": [
+        "row_key"
+      ],
+      "identity_prefixes_to_ignore": [],
+      "scope_fields": [],
+      "required_scope_fields": [],
+      "hierarchy_fields": [],
+      "fallback_identity_fields": [],
+      "identity_headers": {},
+      "identity_equivalence_groups": [],
+      "target_population": "common_rows",
+      "reference_superset_allowed": true,
+      "require_complete_source_for_missing": false
+    },
+    "comparison": {
+      "identity_description": "依据稳定事实键逐条对齐双方共同披露、可唯一对应且有确切原文定位的事实。",
+      "scope_conditions": [
+        "确认双方基金身份一致且投资组合期末一致。",
+        "仅比较双方共同披露、可以唯一对齐且有确切原文定位的事实。"
+      ],
+      "context_checks": [
+        {
+          "label": "基金身份",
+          "target_path": "document.document_info.fund_name",
+          "reference_path": "document.document_info.fund_name",
+          "operation": "text",
+          "required": true
+        },
+        {
+          "label": "投资组合期末",
+          "target_path": "document.document_info.period_end",
+          "reference_path": "document.document_info.period_end",
+          "operation": "date",
+          "required": true
+        }
+      ],
+      "context_check_groups": [],
+      "fields": [
+        {
+          "field": "disclosure_fact",
+          "label": "披露事实",
+          "operation": "semantic",
+          "required": true,
+          "source_headers": []
+        }
+      ],
+      "context_checks_by_reference_role": {}
+    },
+    "evidence_requirements": [
+      "每条事实保留页码及可定位的原文；引用可包含紧邻的小标题、表头或主体文字以区分重复内容。",
+      "披露事实的字段值须为能够证明事实的完整连续原文；表格行可按列值逐字拼接为可定位的原文引用，不得以转述代替引用。",
+      "按事项类型与规范主体构成稳定 row_key：参与限制或未参与说明使用 restriction|股指期货；投资政策说明使用 policy|股指期货投资政策；具体持仓使用 holding|<品类或类别>|<合约名称或代码>，若仅有合约名称或代码则使用 holding|<合约名称或代码>；持仓合计、本期或期末损益汇总使用 summary|股指期货损益与持仓汇总；表下附注使用 note|<核心事项>。",
+      "原文行名保留为可定位的短原文；稳定事实键为逐行匹配身份，原文行名及引用不能替代事实键。",
+      "明确不参与交易属于参与限制事实，不能作为仅当期无持仓处理；多个子节重复的相同参与限制只保留一条。",
+      "参与限制、投资政策、持仓和损益按同类事实分别记录；不同主体、结论口径、期间、范围或计量字段分别记录。",
+      "仅在原文语义明确冲突时判为差异；原文意思相同判一致。"
+    ],
+    "review_conditions": [
+      "双方没有可对应事实、事实口径不明或引用不足时，标记待复核；不得将单侧事实报告为缺失差异。",
+      "若稳定事实键所需的事项类型、主体或范围无法从原文确认，待复核，不得猜测身份或补造事实。"
+    ]
+  }
+}
