@@ -607,12 +607,17 @@ def source_gaps(context: dict, records: dict[str, dict], rule: dict) -> list[str
         paren_heading = re.match(r"^[（(]\s*\d{1,3}\s*[)）]\s*(.+)$", stripped)
         if paren_heading and not re.search(r"\d", paren_heading.group(1)) and not stripped.endswith(("。", "；", ";")):
             continue
-        raw_values = re.findall(decimal, stripped)
+        non_date_line = re.sub(
+            r"(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}",
+            " ",
+            stripped,
+        )
+        raw_values = re.findall(decimal, non_date_line)
         values = [normalize_numeric(value) for value in raw_values]
         values = [value for value in values if value["kind"] in {"NUMBER", "DASH"}]
         if len(values) < len(rule["fields"]):
             continue
-        residue = re.sub(decimal, "", stripped)
+        residue = re.sub(decimal, "", non_date_line)
         if len(normalize_text(re.sub(r"[：:，,。；;（）()\[\]【】\-—_\s]", "", residue))) > 48:
             continue
         sequence = tuple((value["kind"], value["value"]) for value in values)

@@ -705,3 +705,29 @@ def test_merge_continuation_rows_handles_same_page_intra_table_wraps():
     assert len(table_cache[74][0]["cells_by_row"]) == 2
 
 
+def test_source_gaps_ignores_date_subtitles_while_keeping_dated_numeric_rows():
+    rule = {"fields": ("nav_growth_rate", "benchmark_return_rate")}
+    records = {
+        "r1": {
+            "cells": ["2024年1月1日至2024年12月31日", "10.00%", "9.50%"],
+            "fields": {
+                "nav_growth_rate": {"raw_text": "10.00%"},
+                "benchmark_return_rate": {"raw_text": "9.50%"},
+            },
+        }
+    }
+    subtitle_md = (
+        "## 九、基金的业绩\n"
+        "（截止时间 2025 年6 月30 日）\n"
+        "（截至 2025-12-31）\n"
+        "<table><tr><td>2024年1月1日至2024年12月31日</td><td>10.00%</td><td>9.50%</td></tr></table>\n"
+    )
+    assert source_gaps({"section_markdown": subtitle_md}, records, rule) == []
+
+    missing_row_md = subtitle_md + "2023年1月1日至2023年12月31日 12.34% 11.20%\n"
+    assert source_gaps({"section_markdown": missing_row_md}, records, rule) == [
+        "2023年1月1日至2023年12月31日 12.34% 11.20%"
+    ]
+
+
+
