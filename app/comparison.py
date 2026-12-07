@@ -935,6 +935,37 @@ def _generic_compare_module(
             })
         return {**module, "disclosures": disclosures}
 
+    def _is_zero_or_dash_placeholder(value: Any) -> bool:
+        norm = normalize_text(str(value or "")).strip()
+        return norm in {"", "-", "－", "—", "–", "--", "无", "不适用"} or bool(re.fullmatch(r"0+(?:\.0+)?%?", norm))
+
+    def _only_placeholder_rows_with_no_data(module: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+        if not rows or not comparison_fields:
+            return False
+        if not any(d.get("status") == "NO_DATA" for d in (module.get("disclosures") or [])):
+            return False
+        for row in rows:
+            fields = row.get("fields") or {}
+            for spec in comparison_fields:
+                entry = fields.get(spec["field"])
+                raw_text = entry.get("raw_text") if isinstance(entry, dict) else entry
+                if not _is_zero_or_dash_placeholder(raw_text):
+                    return False
+        return True
+
+    if _only_placeholder_rows_with_no_data(left_module, left_rows) and (
+        (not right_rows and any(d.get("status") == "NO_DATA" for d in (right_module.get("disclosures") or [])))
+        or _only_negative_semantic_rows(right_rows)
+        or _only_placeholder_rows_with_no_data(right_module, right_rows)
+    ):
+        left_rows = []
+    if _only_placeholder_rows_with_no_data(right_module, right_rows) and (
+        (not left_rows and any(d.get("status") == "NO_DATA" for d in (left_module.get("disclosures") or [])))
+        or _only_negative_semantic_rows(left_rows)
+        or not left_rows
+    ):
+        right_rows = []
+
     if not left_rows and right_rows:
         has_explicit_no_data = any(d.get("status") == "NO_DATA" for d in (left_module.get("disclosures") or []))
         if has_explicit_no_data and _only_negative_semantic_rows(right_rows):

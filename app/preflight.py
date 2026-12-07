@@ -456,6 +456,11 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
                 version_date_source = "filename"
         compact_cover = re.sub(r"\s+", "", unicodedata.normalize("NFKC", cover_text))
         share_match = re.search(r"\([^()]*[\u3400-\u9fff]([A-Z])(?:类(?:份额)?|份额)?\)(?:基金产品资料概要|$)", compact_cover) if role == "product_summary" else None
+        share_group_match = (
+            re.search(r"\([^()]*[\u3400-\u9fff]([A-Z]/[A-Z])(?:类(?:基金)?份额|基金份额|类)?\)(?:基金产品资料概要|$)", compact_cover)
+            if role == "product_summary" and not share_match
+            else None
+        )
         inception = None
         if role == "product_summary":
             compact_opening = re.sub(r"\s+", "", unicodedata.normalize("NFKC", first_text))
@@ -481,6 +486,7 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
             "fund_codes": identity_codes,
             "front_back_codes": front_back_codes,
             "share_class": share_match[1] if share_match else None,
+            "share_group": share_group_match[1] if share_group_match else None,
             "inception_date": inception[0].isoformat() if inception else None,
             "date_label": date_label,
             "date_interval": _serialize_interval(date_interval),

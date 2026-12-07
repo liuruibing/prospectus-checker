@@ -48,3 +48,36 @@ def test_task_audit_rejects_invalid_ids_and_artifact_traversal(tmp_path):
         store.task_dir("../bad")
     with pytest.raises(ValueError, match="TASK_ARTIFACT_PATH_INVALID"):
         store.write_artifact("test_task_12345678", "../outside.txt", "no")
+
+
+def test_task_audit_writes_and_reuses_incremental_summary_index(tmp_path):
+    store = TaskAuditStore(tmp_path / "tasks")
+    store.create_task(
+        "task_idx_0001",
+        {"job_id": "task_idx_0001", "status": "completed", "created_at": "2026-12-07T01:00:00+00:00"},
+        {},
+        {},
+    )
+    store.create_task(
+        "task_idx_0002",
+        {"job_id": "task_idx_0002", "status": "completed", "created_at": "2026-12-07T02:00:00+00:00"},
+        {},
+        {},
+    )
+    first = store.job_summaries()
+    assert [item["job_id"] for item in first] == ["task_idx_0002", "task_idx_0001"]
+    assert (tmp_path / "tasks" / "_summary_index.json").is_file()
+
+    # Cold-start second store reuses manifest entries without re-reading unchanged tasks
+    cold_store = TaskAuditStore(tmp_path / "tasks")
+    original_read = cold_store.summarize
+    summarize_calls = []
+    cold_store.summarize = lambda job, *args, **kwargs: (summarize_calls.append(job["job_id"]), original_read(job, *args, **kwargs))[1]
+    second = cold_store.job_summaries()
+    assert [item["job_id"] for item in second] == ["task_idx_0002", "task_idx_0001"]
+    assert summarize_calls == []
+
+    # Deleting a task prunes it from index cleanly
+    assert cold_store.delete_task("task_idx_0001") is True
+    third = cold_store.job_summaries()
+    assert [item["job_id"] for item in third] == ["task_idx_0002"]

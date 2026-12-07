@@ -829,3 +829,208 @@ def test_cancel_comparison_job_endpoint_and_live_task(tmp_path, monkeypatch):
 
     asyncio.run(_run_live_cancel())
 
+
+def test_cancel_job_requires_admin_token_and_query_separates_interrupted_from_failed(tmp_path, monkeypatch):
+    store = TaskAuditStore(tmp_path / "tasks")
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    monkeypatch.setattr(main, "JOBS", OrderedDict())
+    monkeypatch.setattr(main, "JOB_TASKS", {})
+
+    store.create_task("running-job-001", {
+        "job_id": "running-job-001", "status": "running", "stage": "comparison",
+        "created_at": "2026-12-07T01:00:00+00:00",
+    }, {}, {})
+    store.create_task("failed-job-001", {
+        "job_id": "failed-job-001", "status": "failed", "stage": "failed",
+        "error": "真实失败", "created_at": "2026-12-07T00:30:00+00:00",
+    }, {}, {})
+
+    client = TestClient(main.app)
+    monkeypatch.setenv("PROSPECTUS_ADMIN_TOKEN", "secret-123")
+    assert client.post("/api/jobs/running-job-001/cancel").status_code == 401
+    assert client.post("/api/jobs/running-job-001/cancel", headers={"X-Admin-Token": "wrong"}).status_code == 401
+    res_cancel = client.post("/api/jobs/running-job-001/cancel", headers={"X-Admin-Token": "secret-123"})
+    assert res_cancel.status_code == 200
+    assert res_cancel.json()["status"] == "interrupted"
+
+    res_interrupted = client.get("/api/tasks", params={"status": "interrupted"})
+    assert res_interrupted.status_code == 200
+    assert [job["job_id"] for job in res_interrupted.json()["tasks"]] == ["running-job-001"]
+
+    res_failed = client.get("/api/tasks", params={"status": "failed"})
+    assert res_failed.status_code == 200
+    assert [job["job_id"] for job in res_failed.json()["tasks"]] == ["failed-job-001"]
+
+
+def test_recover_interrupted_tasks_and_job_concurrency_limit(tmp_path, monkeypatch):
+    import asyncio
+    from app.runtime import WorkflowContext
+
+    store = TaskAuditStore(tmp_path / "tasks")
+    store.create_task("stale-queued-1", {
+        "job_id": "stale-queued-1", "status": "queued", "stage": "queued",
+        "steps": {"preflight": "queued", "comparison": "queued"},
+    }, {}, {})
+    store.create_task("stale-running-1", {
+        "job_id": "stale-running-1", "status": "running", "stage": "comparison",
+        "steps": {"preflight": "completed", "comparison": "running"},
+    }, {}, {})
+    store.create_task("live-active-1", {
+        "job_id": "live-active-1", "status": "running", "stage": "comparison",
+        "steps": {"preflight": "completed", "comparison": "running"},
+    }, {}, {})
+    store.create_task("done-job-0001", {
+        "job_id": "done-job-0001", "status": "completed", "stage": "completed",
+        "steps": {"preflight": "completed", "comparison": "completed"},
+    }, {}, {})
+
+    recovered = store.recover_interrupted_tasks(active_ids={"live-active-1"})
+    assert set(recovered) == {"stale-queued-1", "stale-running-1"}
+    assert store.load_job("stale-queued-1")["stage"] == "interrupted"
+    assert store.load_job("stale-running-1")["steps"]["comparison"] == "interrupted"
+    assert store.load_job("live-active-1")["status"] == "running"
+    assert store.load_job("done-job-0001")["status"] == "completed"
+
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    monkeypatch.setattr(main, "JOBS", OrderedDict())
+    monkeypatch.setattr(main, "JOB_TASKS", {})
+    monkeypatch.setenv("PROSPECTUS_JOB_CONCURRENCY", "1")
+
+    async def _verify_concurrency():
+        active_now = 0
+        peak_active = 0
+
+        async def _fake_run(workflow_id, context, progress_cb):
+            nonlocal active_now, peak_active
+            active_now += 1
+            peak_active = max(peak_active, active_now)
+            await asyncio.sleep(0.05)
+            active_now -= 1
+            return {"status": "MATCH", "difference_count": 0, "warnings": [], "preflight": {"blocked": False}}
+
+        monkeypatch.setattr(main, "_run_comparison", _fake_run)
+        tasks = []
+        for idx in range(3):
+            jid = f"concurrent-job-{idx}"
+            job = {"job_id": jid, "status": "queued", "stage": "queued", "steps": {"comparison": "queued"}}
+            store.create_task(jid, job, {}, {})
+            main.JOBS[jid] = dict(job)
+            ctx = WorkflowContext(input_val={"documents": {}}, provider=main.provider, run_id=jid)
+            tasks.append(asyncio.create_task(main._process_job(jid, "product-summary-verification", ctx)))
+        await asyncio.gather(*tasks)
+        assert peak_active == 1
+
+    asyncio.run(_verify_concurrency())
+
+
+def test_investment_workflow_skips_mismatched_period_extraction(monkeypatch):
+    import asyncio
+    from app import runtime
+    from app.runtime import InvestmentComparisonWorkflow, WorkflowContext
+
+    plan_with_period = {
+        "rule_identity": "investment.asset_allocation",
+        "display_title": "报告期末基金资产组合情况",
+        "row_matching": {"target_population": "common_rows"},
+        "comparison": {
+            "fields": [{"field": "amount", "operation": "decimal"}],
+            "context_checks": [{
+                "label": "报告期末一致",
+                "target_path": "document.document_info.period_end",
+                "reference_path": "document.document_info.period_end",
+                "operation": "matches_target",
+                "required": True,
+            }],
+        },
+    }
+    async def _inline_run_pdf(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "run_pdf", _inline_run_pdf)
+    monkeypatch.setattr(
+        runtime,
+        "preflight_documents",
+        lambda payload: {
+            "status": "READY",
+            "blocked": False,
+            "message": None,
+            "date_gap_days": 63,
+            "prospectus": {
+                "filename": "prospectus.pdf",
+                "page_count": 100,
+                "fund_name": "测试基金",
+                "fund_code": "000001",
+                "date_label": "招募说明书封面日期",
+                "date_interval": {"start": "2026-09-21", "end": "2026-09-21"},
+                "portfolio_period_end_interval": {"start": "2026-03-31", "end": "2026-03-31"},
+            },
+            "periodic_report": {
+                "filename": "report_q2.pdf",
+                "page_count": 20,
+                "fund_name": "测试基金",
+                "fund_code": "000001",
+                "date_label": "报告期末",
+                "date_interval": {"start": "2026-06-30", "end": "2026-06-30"},
+                "report_subtype": "quarterly",
+                "report_quarter": 2,
+            },
+        },
+    )
+
+    async def _fail_if_called(*args, **kwargs):
+        raise AssertionError("analyze_document should be skipped when period_end clearly mismatches")
+
+    async def _fake_perf(*args, **kwargs):
+        return ([{
+            "rule_id": "performance.annual_performance",
+            "title": "逐年度基金业绩",
+            "status": "NOT_APPLICABLE",
+            "review_message": "当前未匹配到年度报告或第四季度报告",
+            "differences": [],
+            "prospectus_rows": [],
+            "periodic_rows": [],
+        }], {})
+
+    monkeypatch.setattr(runtime, "analyze_document", _fail_if_called)
+    monkeypatch.setattr(runtime, "_check_performance", _fake_perf)
+
+    ctx = WorkflowContext(
+        input_val={
+            "prospectus_filename": "prospectus.pdf",
+            "prospectus_content": b"%PDF-1.4",
+            "periodic_filename": "report_q2.pdf",
+            "periodic_content": b"%PDF-1.4",
+            "rule_snapshot": {
+                "rules_version": "test",
+                "execution_plans": {"investment.asset_allocation": plan_with_period},
+                "rule_texts": {},
+            },
+        },
+        provider=object(),
+        run_id="period-skip-test-01",
+    )
+
+    async def _run():
+        wf = InvestmentComparisonWorkflow()
+        final_result = None
+        events = []
+        async for ev in wf.stream(ctx):
+            events.append(ev)
+            if ev.get("event") == "workflow.completed":
+                final_result = ev["data"]["result"]
+        return events, final_result
+
+    events, result = asyncio.run(_run())
+    assert result is not None
+    assert result["status"] == "UNRESOLVED"
+    assert any("2026-03-31" in w and "2026-06-30" in w for w in result["warnings"])
+    asset_mod = next(m for m in result["modules"] if m["rule_id"] == "investment.asset_allocation")
+    assert asset_mod["status"] == "UNRESOLVED_STRUCTURE"
+    assert "2026-03-31" in asset_mod["review_message"]
+    assert any(
+        ev.get("event") == "workflow.progress"
+        and ev["data"].get("stage") == "prospectus"
+        and ev["data"].get("step_status") == "skipped"
+        for ev in events
+    )
+

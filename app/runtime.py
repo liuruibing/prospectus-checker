@@ -13,7 +13,7 @@ from typing import Any, AsyncGenerator, Callable, Protocol, TypedDict
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
-from app.comparison import compare_documents, evaluate_declared_context
+from app.comparison import _context_values_match, compare_documents, evaluate_declared_context
 from app.domain import normalize_text
 from app.extraction import analyze_document, capture_investment_rule_snapshot
 from app.model_json import read_model_json
@@ -176,6 +176,7 @@ class ComparisonState(TypedDict, total=False):
     preflight: dict[str, Any]
     convert_fn: Any
     pages_cache: Any
+    skipped_investment: dict[str, dict[str, Any]]
     prospectus: dict[str, Any]
     periodic_report: dict[str, Any]
     performance_output: tuple[list[dict[str, Any]], dict[str, Any]]
@@ -430,6 +431,116 @@ async def _load_base_documents(context: Any) -> dict[str, Any]:
         "periodic_filename": periodic_filename,
         "periodic_content": periodic_content,
         "periodic_preview_id": None,
+    }
+
+
+def _preflight_investment_period_pair(preflight: dict[str, Any]) -> tuple[str, str]:
+    """Return unambiguous day-level (prospectus_portfolio_period_end, periodic_report_period_end)."""
+    left_pre = preflight.get("prospectus") or {}
+    right_pre = preflight.get("periodic_report") or {}
+    left_interval = left_pre.get("portfolio_period_end_interval") or {}
+    left_period = (
+        str(left_interval.get("start"))
+        if left_interval.get("start") and left_interval.get("start") == left_interval.get("end")
+        else ""
+    )
+    if right_pre.get("date_label") != "报告期末":
+        return left_period, ""
+    right_interval = right_pre.get("date_interval") or {}
+    right_period = (
+        str(right_interval.get("start"))
+        if right_interval.get("start") and right_interval.get("start") == right_interval.get("end")
+        else ""
+    )
+    return left_period, right_period
+
+
+def _plan_requires_matching_period_end(plan: dict[str, Any], left_period: str, right_period: str) -> bool:
+    comparison = plan.get("comparison") or {}
+    checks = [
+        *(comparison.get("context_checks") or []),
+        *((comparison.get("context_checks_by_reference_role") or {}).get("periodic_report") or []),
+    ]
+    for check in checks:
+        if not isinstance(check, dict):
+            continue
+        if not check.get("required", True) or check.get("on_mismatch") == "warn":
+            continue
+        target_path = str(check.get("target_path") or "")
+        reference_path = str(check.get("reference_path") or "")
+        if not (target_path.endswith(".period_end") and reference_path.endswith(".period_end")):
+            continue
+        operation = str(check.get("operation") or "exact")
+        if operation in {"before_or_equal", "reference_before_or_equal", "within_days"}:
+            continue
+        if _context_values_match(left_period, right_period, operation) is False:
+            return True
+    return False
+
+
+def _partition_investment_plans_by_period(
+    plans: dict[str, dict[str, Any]], preflight: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], str | None]:
+    """Split investment plans into runnable plans vs rules blocked early by mismatched report period ends."""
+    left_period, right_period = _preflight_investment_period_pair(preflight)
+    if not (left_period and right_period and left_period != right_period):
+        return plans, {}, None
+    eligible: dict[str, dict[str, Any]] = {}
+    skipped: dict[str, dict[str, Any]] = {}
+    for rule_id, plan in plans.items():
+        if _plan_requires_matching_period_end(plan, left_period, right_period):
+            skipped[rule_id] = {
+                "rule_id": rule_id,
+                "title": plan.get("display_title") or rule_id,
+                "prospectus_rows": [],
+                "periodic_rows": [],
+                "status": "UNRESOLVED_STRUCTURE",
+                "differences": [],
+                "checks": [],
+                "review_message": (
+                    f"招募说明书投资组合报告期末为 {left_period}，当前上传的定期报告期末为 {right_period}，"
+                    f"报告期末不一致，已跳过抽取与比对（请补充上传截至 {left_period} 的定期报告）。"
+                ),
+            }
+        else:
+            eligible[rule_id] = plan
+    warning = (
+        f"招募说明书投资组合报告期末（{left_period}）与定期报告期末（{right_period}）不一致，"
+        f"已跳过 {len(skipped)} 个投资组合模块抽取，请补充上传截至 {left_period} 的定期报告。"
+        if skipped
+        else None
+    )
+    return eligible, skipped, warning
+
+
+def _investment_preflight_stub(filename: str, preflight_facts: dict[str, Any], role: str) -> dict[str, Any]:
+    date_interval = preflight_facts.get("date_interval") or {}
+    disclosure_date = (
+        date_interval.get("start")
+        if role == "periodic_report"
+        and preflight_facts.get("date_label") == "定期报告送出日期"
+        and date_interval.get("start") == date_interval.get("end")
+        else None
+    )
+    period_end = (
+        date_interval.get("start")
+        if role == "periodic_report"
+        and preflight_facts.get("date_label") == "报告期末"
+        and date_interval.get("start") == date_interval.get("end")
+        else None
+    )
+    return {
+        "filename": filename,
+        "page_count": preflight_facts.get("page_count"),
+        "page_dimensions": [],
+        "document_info": {
+            "fund_name": preflight_facts.get("fund_name"),
+            "fund_code": preflight_facts.get("fund_code"),
+            "disclosure_date": disclosure_date,
+            "period_end": period_end,
+        },
+        "metadata_evidence": {},
+        "modules": [],
     }
 
 
@@ -1019,51 +1130,84 @@ class InvestmentComparisonWorkflow:
             })
             return {"result": result}
 
-        async def analyze_prospectus(state: ComparisonState) -> dict[str, Any]:
+        async def _analyze_side_or_skip(
+            state: ComparisonState,
+            *,
+            role: str,
+            filename_key: str,
+            content_key: str,
+            stage: str,
+            running_msg: str,
+            done_msg: str,
+            skip_msg: str,
+        ) -> dict[str, Any]:
             context, payload = state["context"], state["payload"]
+            snapshot = payload.get("rule_snapshot") or {}
+            all_plans = snapshot.get("execution_plans") or {}
+            eligible_plans, _, _ = _partition_investment_plans_by_period(
+                all_plans, state.get("preflight") or {},
+            )
+            if all_plans and not eligible_plans:
+                get_stream_writer()({
+                    "event": "workflow.progress",
+                    "data": {"runId": getattr(context, "run_id", None), "stage": stage, "step_status": "skipped", "message": skip_msg},
+                })
+                return _investment_preflight_stub(
+                    str(payload[filename_key]),
+                    (state.get("preflight") or {}).get(role) or {},
+                    role,
+                )
+            rule_snapshot = (
+                _subset_rule_snapshot(snapshot, list(eligible_plans.keys()))
+                if len(eligible_plans) < len(all_plans)
+                else snapshot
+            )
             get_stream_writer()({
                 "event": "workflow.progress",
-                "data": {"runId": getattr(context, "run_id", None), "stage": "prospectus", "step_status": "running", "message": "正在识别招募说明书"},
+                "data": {"runId": getattr(context, "run_id", None), "stage": stage, "step_status": "running", "message": running_msg},
             })
             result = await analyze_document(
-                filename=str(payload["prospectus_filename"]),
-                content=payload["prospectus_content"],
-                role="prospectus",
+                filename=str(payload[filename_key]),
+                content=payload[content_key],
+                role=role,
                 provider=context.provider,
                 force_refresh=bool(payload.get("force_refresh", False)),
                 trace_callback=getattr(context, "trace_callback", None),
-                rule_snapshot=payload.get("rule_snapshot"),
+                rule_snapshot=rule_snapshot,
                 convert_fn=state.get("convert_fn"),
                 pages_cache=state.get("pages_cache"),
             )
             get_stream_writer()({
                 "event": "workflow.progress",
-                "data": {"runId": getattr(context, "run_id", None), "stage": "prospectus", "step_status": "completed", "message": "招募说明书识别完成"},
+                "data": {"runId": getattr(context, "run_id", None), "stage": stage, "step_status": "completed", "message": done_msg},
             })
-            return {"prospectus": result}
+            return result
+
+        async def analyze_prospectus(state: ComparisonState) -> dict[str, Any]:
+            doc = await _analyze_side_or_skip(
+                state,
+                role="prospectus",
+                filename_key="prospectus_filename",
+                content_key="prospectus_content",
+                stage="prospectus",
+                running_msg="正在识别招募说明书",
+                done_msg="招募说明书识别完成",
+                skip_msg="报告期末不一致，招募说明书投资组合抽取已跳过",
+            )
+            return {"prospectus": doc}
 
         async def analyze_periodic_report(state: ComparisonState) -> dict[str, Any]:
-            context, payload = state["context"], state["payload"]
-            get_stream_writer()({
-                "event": "workflow.progress",
-                "data": {"runId": getattr(context, "run_id", None), "stage": "periodic_report", "step_status": "running", "message": "正在识别定期报告"},
-            })
-            result = await analyze_document(
-                filename=str(payload["periodic_filename"]),
-                content=payload["periodic_content"],
+            doc = await _analyze_side_or_skip(
+                state,
                 role="periodic_report",
-                provider=context.provider,
-                force_refresh=bool(payload.get("force_refresh", False)),
-                trace_callback=getattr(context, "trace_callback", None),
-                rule_snapshot=payload.get("rule_snapshot"),
-                convert_fn=state.get("convert_fn"),
-                pages_cache=state.get("pages_cache"),
+                filename_key="periodic_filename",
+                content_key="periodic_content",
+                stage="periodic_report",
+                running_msg="正在识别定期报告",
+                done_msg="定期报告识别完成",
+                skip_msg="报告期末不一致，定期报告投资组合抽取已跳过",
             )
-            get_stream_writer()({
-                "event": "workflow.progress",
-                "data": {"runId": getattr(context, "run_id", None), "stage": "periodic_report", "step_status": "completed", "message": "定期报告识别完成"},
-            })
-            return {"periodic_report": result}
+            return {"periodic_report": doc}
 
         async def analyze_performance(state: ComparisonState) -> dict[str, Any]:
             context = state["context"]
@@ -1092,15 +1236,42 @@ class InvestmentComparisonWorkflow:
             })
             payload = state["payload"]
             snapshot = payload.get("rule_snapshot") or {}
+            plans = snapshot.get("execution_plans") or {}
+            eligible_plans, skipped_investment, period_warning = _partition_investment_plans_by_period(
+                plans, state.get("preflight") or {},
+            )
             prospectus_doc, periodic_doc = _hydrate_investment_document_dates(
                 state["prospectus"], state["periodic_report"], state.get("preflight") or {},
             )
-            pairs = await _compare_semantic_facts(context, prospectus_doc, periodic_doc, snapshot)
+            eligible_snapshot = (
+                _subset_rule_snapshot(snapshot, list(eligible_plans.keys()))
+                if len(eligible_plans) < len(plans)
+                else snapshot
+            )
+            pairs = (
+                await _compare_semantic_facts(context, prospectus_doc, periodic_doc, eligible_snapshot)
+                if eligible_plans or not plans
+                else {}
+            )
             result = compare_documents(
                 prospectus_doc, periodic_doc,
-                execution_plans=snapshot.get("execution_plans"),
+                execution_plans=eligible_plans if plans else None,
                 semantic_pairs=pairs,
             )
+            if skipped_investment:
+                by_id = {module["rule_id"]: module for module in result.get("modules", [])}
+                ordered_modules = []
+                for rule_id in plans:
+                    if rule_id in skipped_investment:
+                        ordered_modules.append(skipped_investment[rule_id])
+                    elif rule_id in by_id:
+                        ordered_modules.append(by_id.pop(rule_id))
+                ordered_modules.extend(by_id.values())
+                result["modules"] = ordered_modules
+                if period_warning and period_warning not in (result.get("warnings") or []):
+                    result["warnings"] = [period_warning, *(result.get("warnings") or [])]
+                if not result.get("difference_count") and result.get("status") == "MATCH":
+                    result["status"] = "UNRESOLVED"
             performance, historical_docs = state.get("performance_output") or await _check_performance(
                 context,
                 payload,

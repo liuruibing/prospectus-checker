@@ -448,6 +448,8 @@ button, input { font: inherit; }
 .task-state-tag.completed i { background: var(--blue-9); }
 .task-state-tag.failed, .task-result.danger { color: var(--red-11); }
 .task-state-tag.failed i { background: var(--red-9); }
+.task-state-tag.interrupted { color: var(--amber-11); }
+.task-state-tag.interrupted i { background: var(--amber-9); }
 .task-state-tag.running { color: var(--blue-11); }
 .task-state-tag.running i { background: var(--blue-9); }
 .task-result-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

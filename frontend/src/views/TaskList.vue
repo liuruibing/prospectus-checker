@@ -55,7 +55,7 @@
                     <span class="task-report-date-label">{{ role.label }}</span><span class="task-report-date-value">{{ reportDate(task, role.key) }}</span>
                   </div>
                 </td>
-                <td><span class="task-state-tag" :class="task.status"><i />{{ stateLabel(task.status) }}</span></td>
+                <td><span class="task-state-tag" :class="effectiveStatus(task)"><i />{{ stateLabel(effectiveStatus(task)) }}</span></td>
                 <td>
                   <div class="task-result-list">
                     <span
@@ -128,7 +128,7 @@ export default {
       tasks: [], total: 0, loading: false, error: "", keyword: "", workflowId: "", status: "", resultStatus: "", reportDates: [], page: 1, pageSize: 10,
       uploadVisible: false, rerunningId: "", cancellingId: "", deletingId: "", selectedJobIds: [], batchDeleting: false, clockNow: Date.now(), pollTimer: null, clockTimer: null, requestId: 0, refreshing: false,
       workflowTypes: [{ value: "product-summary-verification", label: "产品概要" }, { value: "prospectus-periodic-comparison", label: "招募说明书" }],
-      states: [{ value: "queued", label: "排队中" }, { value: "running", label: "核对中" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" }],
+      states: [{ value: "queued", label: "排队中" }, { value: "running", label: "核对中" }, { value: "completed", label: "已完成" }, { value: "interrupted", label: "已停止" }, { value: "failed", label: "失败" }],
       results: [{ value: "MATCH", label: "一致" }, { value: "MISMATCH", label: "存在差异" }, { value: "UNRESOLVED", label: "待人工复核" }],
       documentRoles: [{ key: "prospectus", icon: "招", label: "招募说明书" }, { key: "periodic_report", icon: "定", label: "定期报告" }, { key: "product_summary", icon: "概", label: "产品概要" }, { key: "previous_product_summary", icon: "上", label: "上期概要" }, { key: "annual_report", icon: "年", label: "年度报告" }],
     };
@@ -326,8 +326,12 @@ export default {
         ...extraReports];
     },
     workflowLabel(task) { const item = this.workflowTypes.find((t) => t.value === (task.workflow_id || "prospectus-periodic-comparison")); return item ? item.label : "招募说明书"; },
+    effectiveStatus(task) {
+      return task && task.status === "failed" && task.stage === "interrupted" ? "interrupted" : ((task && task.status) || "");
+    },
     stateLabel(status) { const item = this.states.find((item) => item.value === status); return item ? item.label : "未知状态"; },
     resultBadges(task) {
+      if (this.effectiveStatus(task) === "interrupted") return [{ text: "已停止", cls: "muted" }];
       if (task.status === "failed") return [{ text: "核对失败", cls: "danger" }];
       if (task.status !== "completed") return [{ text: "等待结果", cls: "muted" }];
       const diffCount = task.difference_count || 0;

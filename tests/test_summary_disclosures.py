@@ -906,3 +906,84 @@ def test_reverify_chart_mismatches_flips_only_when_recheck_agrees(tmp_path):
     assert updated[0]["status"] == "MATCH"
     assert updated[0]["reference"]["raw_text"] == "29.09% / 27.21%"
     assert updated[1]["status"] == "MISMATCH"
+
+
+def test_combined_ab_share_group_matches_annual_report_and_merged_fee_columns():
+    from app.summary_disclosures import _fee_table_facts, _heading_share_class, _year_end_report_facts
+
+    policy = load_policy()
+    assert _heading_share_class("1．博时信用债券A/B：") == ""
+    assert _heading_share_class("1．博时信用债券A/B：", allowed_groups={"A/B"}) == "A/B"
+    assert _heading_share_class("适用于A类和C类基金份额", allowed_groups={"A/B"}) == ""
+
+    header = ["阶段", "份额净值增长率", "业绩比较基准收益率"]
+    def make_ann_table(page, row_y, rate, sec_id):
+        cells = [*header, "过去一年", rate, "1.84%"]
+        row_ids = [f"cell-{page}-{i}" for i in range(len(cells))]
+        srcs = [{
+            "source_id": row_ids[i], "page": page, "section_id": sec_id,
+            "raw_text": cell, "bbox": [i * 10, row_y, 100, row_y + 12],
+            **({"row_source_ids": row_ids} if i >= 3 else {}),
+        } for i, cell in enumerate(cells)]
+        unit = {
+            "kind": "table", "pages": [page], "source_ids": row_ids,
+            "markdown": "| 阶段 | 份额净值增长率 | 业绩比较基准收益率 |\n| --- | --- | --- |\n"
+                        f"| 过去一年 | {rate} | 1.84% |",
+        }
+        return srcs, unit
+
+    t7, u7 = make_ann_table(7, 120, "19.62%", "sec_ab")
+    t8, u8 = make_ann_table(8, 120, "19.20%", "sec_c")
+    ann_cat = {
+        "pages": [
+            {"sources": [{"source_id": "h1", "page": 7, "bbox": [70, 90, 220, 108], "section_id": "sec_ab", "raw_text": "1．博时信用债券A/B："}, *t7]},
+            {"sources": [{"source_id": "h2", "page": 8, "bbox": [70, 90, 220, 108], "section_id": "sec_c", "raw_text": "2．博时信用债券C："}, *t8]},
+        ],
+        "reader_context": {"status": "READY", "verification": {"ok": True}, "logical_units": [u7, u8]},
+    }
+    ann_facts = _year_end_report_facts(ann_cat, policy, allowed_share_groups={"A/B"})
+    assert {(f["share"], f["fund_return"]) for f in ann_facts} == {("A/B", "19.62%"), ("C", "19.20%")}
+
+    documents = {
+        "product_summary": doc(
+            fund_code="050011", fund_codes=["050011", "051011"], share_class=None, share_group="A/B",
+            compiled_date="2026-09-18", sent_date="2026-09-21",
+        ),
+        "summary_report_1": doc(
+            fund_code="050011", fund_codes=["050011"], share_class=None,
+            report_subtype="annual", period_end="2025-12-31", sent_date="2026-03-31",
+        ),
+    }
+    target_facts = [{
+        "kind": "year", "year": "2025", "label": "2025", "share": "",
+        "fund_return": "19.62%", "benchmark_return": "1.84%", "verified_percent_table": True,
+        "evidence": [{"source_id": "img2025", "quote": "2025 19.62% 1.84%"}],
+    }]
+    perf_res = {i["key"]: i for i in performance_items(
+        target_facts, {"summary_report_1": ann_facts}, documents=documents, policy=policy,
+    )}
+    assert perf_res["annual_nav_performance_chart_2025_A/B"]["status"] == "MATCH"
+
+    fee_sources = [
+        {"source_id": "fh0", "page": 3, "raw_text": "费用类别"},
+        {"source_id": "fh1", "page": 3, "raw_text": "收费方式/年费率或金额收取方"},
+        {"source_id": "f1a", "page": 3, "raw_text": "管理费", "row_source_ids": ["f1a", "f1b"]},
+        {"source_id": "f1b", "page": 3, "raw_text": "固定比例0.70%基金管理人、销售机构", "row_source_ids": ["f1a", "f1b"]},
+        {"source_id": "f2a", "page": 4, "raw_text": "审计费用", "row_source_ids": ["f2a", "f2b"]},
+        {"source_id": "f2b", "page": 4, "raw_text": "80,000.00会计师事务所", "row_source_ids": ["f2a", "f2b"]},
+    ]
+    fee_cat = {
+        "pages": [{"sources": fee_sources}],
+        "reader_context": {
+            "status": "READY",
+            "verification": {"ok": True},
+            "logical_units": [{
+                "kind": "table",
+                "pages": [3, 4],
+                "source_ids": [s["source_id"] for s in fee_sources],
+                "markdown": "| 费用类别 | 收费方式/年费率或金额收取方 |\n| --- | --- |\n| 管理费 | 固定比例0.70%基金管理人、销售机构 |\n| 审计费用 | 80,000.00会计师事务所 |",
+            }],
+        },
+    }
+    fee_facts = _fee_table_facts(fee_cat, policy, [])
+    assert [(f["category"], f["value"]) for f in fee_facts] == [("管理费", "0.70%"), ("审计费用", "80,000.00元")]

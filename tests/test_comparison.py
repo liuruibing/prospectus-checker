@@ -2192,3 +2192,60 @@ def test_compare_semantic_facts_handles_one_to_many_duplicate_entries():
     ))
     assert pairs_mismatch == {"investment.stock_index_futures": [(0, 0, "MISMATCH")]}
 
+
+def test_dash_placeholder_rows_with_explicit_no_data_align_with_negative_disclosure():
+    plan = {
+        "rule_identity": "investment.stock_index_futures",
+        "display_title": "股指期货投资",
+        "row_matching": {
+            "target_population": "common_rows",
+            "identity_fields": ["label"],
+            "scope_fields": ["disclosure_scope"],
+            "required_scope_fields": [],
+            "match_mode": "exact",
+            "reference_superset_allowed": False,
+        },
+        "comparison": {
+            "fields": [{"field": "amount", "operation": "decimal"}],
+            "context_checks": [],
+            "context_check_groups": [],
+        },
+    }
+    left_doc = {
+        "document_info": {"period_end": "2025-12-31"},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [
+                {"label": "公允价值变动总额合计(元)", "disclosure_scope": "all", "fields": {"amount": {"raw_text": "－"}}},
+                {"label": "股指期货投资本期收益(元)", "disclosure_scope": "all", "fields": {"amount": {"raw_text": "0.00"}}},
+            ],
+            "disclosures": [{"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all"}, "quote": "注：本基金本报告期末未投资股指期货。"}],
+        }],
+    }
+    right_doc = {
+        "document_info": {"period_end": "2025-12-31"},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [],
+            "disclosures": [{"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all"}, "quote": "本基金本报告期末未持有股指期货。"}],
+        }],
+    }
+    result = compare_documents(left_doc, right_doc, execution_plans={"investment.stock_index_futures": plan})
+    assert result["status"] == "MATCH"
+    assert result["difference_count"] == 0
+
+    # Real non-zero row alongside NO_DATA must still be flagged as MISMATCH
+    left_real = {
+        "document_info": {"period_end": "2025-12-31"},
+        "modules": [{
+            "rule_id": "investment.stock_index_futures",
+            "status": "EXTRACTED",
+            "rows": [{"label": "公允价值变动总额合计(元)", "disclosure_scope": "all", "fields": {"amount": {"raw_text": "12345.67"}}}],
+            "disclosures": [{"status": "NO_DATA", "period_end": "2025-12-31", "scope": {"disclosure_scope": "all"}, "quote": "注：本基金本报告期末未投资股指期货。"}],
+        }],
+    }
+    mismatch = compare_documents(left_real, right_doc, execution_plans={"investment.stock_index_futures": plan})
+    assert mismatch["status"] == "MISMATCH"
+

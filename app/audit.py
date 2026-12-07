@@ -33,7 +33,26 @@ class TaskAuditStore:
         self.root = Path(root).expanduser().resolve()
         self._lock = RLock()
         self._summary_cache: dict[str, dict[str, Any]] | None = None
+        self._summary_mtimes: dict[str, int] = {}
         self._summary_root_mtime_ns: int | None = None
+
+    def _index_path(self) -> Path:
+        return self.root / "_summary_index.json"
+
+    def _write_summary_index(self) -> None:
+        if self._summary_cache is None or not self.root.exists():
+            return
+        payload = {
+            "version": self.SUMMARY_VERSION,
+            "entries": {
+                task_id: {
+                    "mtime_ns": self._summary_mtimes.get(task_id, 0),
+                    "summary": summary,
+                }
+                for task_id, summary in self._summary_cache.items()
+            },
+        }
+        _atomic_json(self._index_path(), payload)
 
     def _root_mtime_ns(self) -> int | None:
         try:
@@ -47,6 +66,10 @@ class TaskAuditStore:
             clean.pop("_summary_version", None)
             if clean.get("job_id"):
                 self._summary_cache[task_id] = clean
+                try:
+                    self._summary_mtimes[task_id] = self.task_dir(task_id).stat().st_mtime_ns
+                except OSError:
+                    self._summary_mtimes.pop(task_id, None)
             self._summary_root_mtime_ns = self._root_mtime_ns()
 
     def task_dir(self, task_id: str) -> Path:
@@ -176,10 +199,51 @@ class TaskAuditStore:
         with self._lock:
             root_mtime_ns = self._root_mtime_ns()
             if self._summary_cache is None or self._summary_root_mtime_ns != root_mtime_ns:
+                seed_entries: dict[str, dict[str, Any]] = {}
+                if self._summary_cache is not None:
+                    seed_entries = {
+                        tid: {"mtime_ns": self._summary_mtimes.get(tid), "summary": summary}
+                        for tid, summary in self._summary_cache.items()
+                    }
+                else:
+                    index_path = self._index_path()
+                    if index_path.is_file():
+                        try:
+                            index_payload = json.loads(index_path.read_text(encoding="utf-8"))
+                            if index_payload.get("version") == self.SUMMARY_VERSION and isinstance(index_payload.get("entries"), dict):
+                                seed_entries = index_payload["entries"]
+                        except (OSError, ValueError, TypeError):
+                            seed_entries = {}
+
                 cache: dict[str, dict[str, Any]] = {}
+                mtimes: dict[str, int] = {}
+                dirty = not self._index_path().is_file()
+                seen_ids: set[str] = set()
                 if self.root.exists():
-                    for job_path in self.root.glob("*/job.json"):
-                        summary_path = job_path.with_name("summary.json")
+                    for entry in self.root.iterdir():
+                        if not entry.is_dir():
+                            continue
+                        task_id = entry.name
+                        seen_ids.add(task_id)
+                        job_path = entry / "job.json"
+                        if not job_path.is_file():
+                            continue
+                        try:
+                            dir_mtime_ns = entry.stat().st_mtime_ns
+                        except OSError:
+                            continue
+                        seeded = seed_entries.get(task_id)
+                        if (
+                            isinstance(seeded, dict)
+                            and seeded.get("mtime_ns") == dir_mtime_ns
+                            and isinstance(seeded.get("summary"), dict)
+                            and seeded["summary"].get("job_id")
+                        ):
+                            cache[task_id] = dict(seeded["summary"])
+                            mtimes[task_id] = dir_mtime_ns
+                            continue
+                        dirty = True
+                        summary_path = entry / "summary.json"
                         try:
                             if summary_path.exists() and summary_path.stat().st_mtime_ns >= job_path.stat().st_mtime_ns:
                                 summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -188,12 +252,23 @@ class TaskAuditStore:
                             if summary.get("_summary_version") != self.SUMMARY_VERSION:
                                 summary = self.summarize(json.loads(job_path.read_text(encoding="utf-8")))
                                 _atomic_json(summary_path, summary)
+                                dir_mtime_ns = entry.stat().st_mtime_ns
                             if summary.get("job_id"):
-                                summary.pop("_summary_version", None)
-                                cache[job_path.parent.name] = summary
+                                clean = dict(summary)
+                                clean.pop("_summary_version", None)
+                                cache[task_id] = clean
+                                mtimes[task_id] = dir_mtime_ns
                         except (OSError, ValueError, TypeError, AttributeError):
                             continue
+                if set(seed_entries.keys()) != seen_ids:
+                    dirty = True
                 self._summary_cache = cache
+                self._summary_mtimes = mtimes
+                if dirty and self.root.exists():
+                    try:
+                        self._write_summary_index()
+                    except OSError:
+                        pass
                 self._summary_root_mtime_ns = self._root_mtime_ns()
             summaries = [dict(item) for item in self._summary_cache.values()]
         return sorted(summaries, key=lambda job: (str(job.get("created_at") or ""), job["job_id"]), reverse=True)
@@ -241,6 +316,50 @@ class TaskAuditStore:
         except FileNotFoundError:
             return None
 
+    def recover_interrupted_tasks(self, active_ids: set[str] | None = None) -> list[str]:
+        """Mark stale queued/running tasks left behind by a prior process crash/restart as interrupted."""
+        recovered: list[str] = []
+        active = set(active_ids or ())
+        with self._lock:
+            if not self.root.exists():
+                return recovered
+            now = _now()
+            for job_path in self.root.glob("*/job.json"):
+                task_id = job_path.parent.name
+                if task_id in active:
+                    continue
+                summary_path = job_path.with_name("summary.json")
+                try:
+                    if summary_path.exists() and summary_path.stat().st_mtime_ns >= job_path.stat().st_mtime_ns:
+                        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                        if summary.get("_summary_version") == self.SUMMARY_VERSION and summary.get("status") not in {"queued", "running"}:
+                            continue
+                    job = json.loads(job_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, TypeError):
+                    continue
+                if job.get("status") not in {"queued", "running"}:
+                    continue
+                steps = dict(job.get("steps") or {})
+                for step, step_status in steps.items():
+                    if step_status in {"queued", "running"}:
+                        steps[step] = "interrupted"
+                job.update({
+                    "status": "failed",
+                    "stage": "interrupted",
+                    "message": "服务重启导致任务中断",
+                    "steps": steps,
+                    "error": "服务重启，后台核对已中断",
+                    "completed_at": now,
+                    "updated_at": now,
+                })
+                _atomic_json(job_path, job)
+                summary = self.summarize(job)
+                _atomic_json(summary_path, summary)
+                self._set_cached_summary(task_id, summary)
+                self.record_event(task_id, "job_interrupted_on_startup", {"recovered_at": now})
+                recovered.append(task_id)
+        return recovered
+
     def delete_task(self, task_id: str) -> bool:
         directory = self.task_dir(task_id)
         with self._lock:
@@ -249,6 +368,7 @@ class TaskAuditStore:
             shutil.rmtree(directory)
             if self._summary_cache is not None:
                 self._summary_cache.pop(task_id, None)
+                self._summary_mtimes.pop(task_id, None)
                 self._summary_root_mtime_ns = self._root_mtime_ns()
             return True
 

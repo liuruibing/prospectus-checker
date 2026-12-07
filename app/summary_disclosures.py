@@ -514,6 +514,7 @@ def _deterministic_disclosures_complete(
 async def extract_disclosures(
     provider: Any, catalogue: dict, policy: dict, kind: str, *,
     warnings: list[str] | None = None, metadata: dict | None = None,
+    allowed_share_groups: set[str] | None = None,
 ) -> list[dict]:
     section_key = "fee_sections" if kind == "fees" else "performance_sections"
     sources = _sources(catalogue, policy[section_key])
@@ -525,7 +526,7 @@ async def extract_disclosures(
             facts = [fact for source in sources for fact in _annual_chart_facts(
                 source, policy.get("performance_chart_columns", []))]
         else:
-            facts = _year_end_report_facts(catalogue, policy)
+            facts = _year_end_report_facts(catalogue, policy, allowed_share_groups=allowed_share_groups)
     parsed_years = {(fact["evidence"][0]["source_id"], fact["year"]) for fact in facts if target}
     notes = policy["fee_notes"] if kind == "fees" else {"performance_note": policy["performance_note"]}
     if role == "product_summary":
@@ -691,7 +692,7 @@ def _note_items(facts: list[dict], notes: dict, group: str, policy: dict) -> lis
     return results
 
 
-def _share(fact: dict, metadata: dict) -> str:
+def _share(fact: dict, metadata: dict, *, include_share_group: bool = False) -> str:
     share = _text(fact.get("share")).upper().removesuffix("份额").removesuffix("类")
     names = [_text(metadata.get(key)).upper() for key in ("fund_short_name", "fund_name")]
     observed = {metadata["share_class"]} if metadata.get("share_class") else set()
@@ -699,14 +700,23 @@ def _share(fact: dict, metadata: dict) -> str:
         match = re.search(r"([A-Z])(?:类(?:份额)?|份额)?[)）]?$", name)
         if match and (match.start() == 0 or not name[match.start() - 1].isascii()):
             observed.add(match[1])
+    if include_share_group and not observed and metadata.get("share_group"):
+        observed.add(str(metadata["share_group"]).upper())
     if share:
+        if include_share_group and share in observed:
+            return share
         if len(observed) == 1 and len(share) > 1 and share in _text(_quote(fact)).upper():
             match = re.search(r"([A-Z])(?:类(?:基金)?份额|基金份额|类)?$", share)
             if match and match.group(1) in observed:
                 return match.group(1)
-        if share in observed or (not observed and re.fullmatch(r"[A-Z]", share) and re.search(
-            rf"[\u3400-\u9fff)]{re.escape(share)}(?:类(?:份额)?|份额|基金|[)（(：:|]|$)", _text(_quote(fact)).upper()
-        )):
+        if share in observed or (
+            not observed
+            and re.fullmatch(r"[A-Z](?:/[A-Z])?" if include_share_group else r"[A-Z]", share)
+            and re.search(
+                rf"[\u3400-\u9fff)]{re.escape(share)}(?:类(?:份额)?|份额|基金|[)（(：:|]|$)",
+                _text(_quote(fact)).upper(),
+            )
+        ):
             return share
         return ""
     return next(iter(observed)) if len(observed) == 1 else ""
@@ -729,6 +739,47 @@ def _normalize_estimated_fee_value(category: str, value: str, policy: dict) -> s
     return None
 
 
+def _extract_merged_fee_value(category: str, value: str, policy: dict) -> str | None:
+    exact = _normalize_estimated_fee_value(category, value, policy)
+    if exact:
+        return exact
+    text = _text(value)
+    fee_matches = _FEE_VALUE.findall(text)
+    if len(fee_matches) == 1:
+        return fee_matches[0]
+    if not fee_matches and category in policy.get("estimated_fee_categories", []):
+        bare_matches = _BARE_FEE_AMOUNT.findall(text)
+        if len(bare_matches) == 1:
+            try:
+                if Decimal(bare_matches[0].replace(",", "")) >= 100:
+                    return f"{bare_matches[0]}元"
+            except Exception:
+                return None
+    return None
+
+
+def _fee_table_columns(header_row: list[str], labels: list[list[str]]) -> list[int] | None:
+    exact = _columns(header_row, labels)
+    if exact:
+        return exact
+    if len(labels) != 2:
+        return None
+    label_aliases = {_header(alias) for alias in labels[0]}
+    value_aliases = {_header(alias) for alias in labels[1]}
+    label_cols = [i for i, cell in enumerate(header_row) if _header(cell) in label_aliases]
+    value_cols = [
+        i for i, cell in enumerate(header_row)
+        if _header(cell) in value_aliases
+        or any(
+            _header(cell).startswith(alias) and _header(cell).removeprefix(alias) in {"收取方", "收款方"}
+            for alias in value_aliases
+        )
+    ]
+    if len(label_cols) == 1 and len(value_cols) == 1 and label_cols[0] != value_cols[0]:
+        return [label_cols[0], value_cols[0]]
+    return None
+
+
 def _fee_table_facts(catalogue: dict, policy: dict, notes: list[dict]) -> list[dict]:
     aliases = {_text(label): category for category, labels in policy["fee_categories"].items() for label in labels}
     comprehensive = policy["comprehensive_category"]
@@ -739,7 +790,7 @@ def _fee_table_facts(catalogue: dict, policy: dict, notes: list[dict]) -> list[d
         category = aliases.get(_text(label))
         if not category:
             return
-        normalized_value = _normalize_estimated_fee_value(category, value, policy)
+        normalized_value = _extract_merged_fee_value(category, value, policy)
         if not normalized_value:
             return
         proof = _verified_fields([(label, [value])], sources)
@@ -756,7 +807,7 @@ def _fee_table_facts(catalogue: dict, policy: dict, notes: list[dict]) -> list[d
     for rows, sources in _table_units(catalogue):
         if not rows:
             continue
-        if positions := _columns(rows[0], policy["fee_table_columns"]):
+        if positions := _fee_table_columns(rows[0], policy["fee_table_columns"]):
             for row in rows[1:]:
                 if len(row) == len(rows[0]):
                     add(row[positions[0]], row[positions[1]], sources)
@@ -916,11 +967,19 @@ def _annual_chart_facts(source: dict, columns: list[list[str]]) -> list[dict]:
     return facts
 
 
-def _heading_share_class(text: str) -> str:
-    """Return a single unambiguous trailing share class letter, rejecting multi-share headings."""
-    cleaned = _text(text)
+def _heading_share_class(text: str, *, allowed_groups: set[str] | None = None) -> str:
+    """Return a single unambiguous trailing share class letter, or an explicitly allowed combined share group."""
+    cleaned = re.sub(r"[:：。.\s]+$", "", _text(text))
     if not cleaned or len(cleaned) > 80:
         return ""
+    if allowed_groups:
+        group_match = re.search(r"[\u3400-\u9fff]([A-Z]/[A-Z])(?:类(?:基金)?份额|基金份额|类)?$", cleaned)
+        if group_match and group_match.group(1) in allowed_groups:
+            without_group = cleaned[:group_match.start(1)] + cleaned[group_match.end(1):]
+            other_shares = set(re.findall(r"(?<![A-Za-z])([A-Z])(?:类(?:基金)?份额|基金份额|类)", without_group))
+            if not other_shares and not re.search(r"[A-Z]\s*[/、，,与和]\s*[A-Z]", without_group):
+                return group_match.group(1)
+            return ""
     if re.search(r"[A-Z]\s*[/、，,与和]\s*[A-Z]", cleaned):
         return ""
     distinct = set(re.findall(r"(?<![A-Za-z])([A-Z])(?:类(?:基金)?份额|基金份额|类)", cleaned))
@@ -935,7 +994,12 @@ def _heading_share_class(text: str) -> str:
     return letter
 
 
-def _year_end_report_facts(catalogue: dict, policy: dict) -> list[dict]:
+def _year_end_report_facts(
+    catalogue: dict,
+    policy: dict,
+    *,
+    allowed_share_groups: set[str] | None = None,
+) -> list[dict]:
     columns = [policy["performance_period_headers"], *policy["performance_chart_columns"][1:]]
     matches = []
     all_sources = _catalogue_sources(catalogue)
@@ -960,7 +1024,7 @@ def _year_end_report_facts(catalogue: dict, policy: dict) -> list[dict]:
                 for src in all_sources:
                     bbox = src.get("bbox") or []
                     text = _text(src.get("raw_text"))
-                    share = _heading_share_class(text)
+                    share = _heading_share_class(text, allowed_groups=allowed_share_groups)
                     if (share and src.get("page") == first_page
                             and src.get("section_id") in sections and len(bbox) == 4
                             and 0 <= top - bbox[3] <= 80 and src.get("source_kind") != "image_ocr"):
@@ -981,7 +1045,7 @@ def _year_end_report_facts(catalogue: dict, policy: dict) -> list[dict]:
                     for src in prev_content:
                         if src.get("section_id") not in sections:
                             continue
-                        share = _heading_share_class(src.get("raw_text", ""))
+                        share = _heading_share_class(src.get("raw_text", ""), allowed_groups=allowed_share_groups)
                         if not share:
                             continue
                         bottom = src["bbox"][3]
@@ -1051,7 +1115,7 @@ def _performance_rows(facts: list[dict], metadata: dict, *, report_year: int | N
                 and all("." not in value for value in values)
             ):
                 continue
-        share = _share(fact, metadata)
+        share = _share(fact, metadata, include_share_group=True)
         if fact.get("share") and not share:
             continue
         key = (year, share)

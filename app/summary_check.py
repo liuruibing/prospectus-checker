@@ -3211,10 +3211,13 @@ async def compare_product_summary(
         performance_roles = performance_sources(disclosure_docs, quarters)
         requested = [("fees", "product_summary"), ("performance", "product_summary")]
         requested.extend(("performance", role) for role in performance_roles)
+        summary_share_group = str((disclosure_docs["product_summary"].get("metadata") or {}).get("share_group") or "").strip().upper()
+        allowed_share_groups = {summary_share_group} if summary_share_group else None
         raw_disclosures = await asyncio.gather(*(
             extract_disclosures(
                 disclosure_provider, catalogues[role], policy, kind,
                 warnings=warnings, metadata=disclosure_docs[role].get("metadata"),
+                allowed_share_groups=allowed_share_groups if kind == "performance" else None,
             )
             for kind, role in requested
         ), return_exceptions=True)

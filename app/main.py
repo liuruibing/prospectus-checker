@@ -15,6 +15,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import RLock
 from typing import Annotated, Literal
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 
 import pymupdf as fitz
@@ -57,6 +58,7 @@ JOB_LIMIT = 20
 JOBS: OrderedDict[str, dict] = OrderedDict()
 JOB_TASKS: dict[str, asyncio.Task] = {}
 JOB_LOCK = RLock()
+_JOB_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = WeakKeyDictionary()
 PREVIEW_LOCK = RLock()
 INTAKE_BATCHES: OrderedDict[str, dict] = OrderedDict()
 INTAKE_TTL_SECONDS = 10 * 60
@@ -284,6 +286,24 @@ class _CachedStaticFiles(StaticFiles):
         return response
 
 
+def _job_concurrency_limit() -> int:
+    try:
+        return max(1, int(os.getenv("PROSPECTUS_JOB_CONCURRENCY", "2")))
+    except ValueError:
+        return 2
+
+
+def _get_job_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    limit = _job_concurrency_limit()
+    cached = _JOB_SEMAPHORES.get(loop)
+    if cached is not None and cached[0] == limit:
+        return cached[1]
+    semaphore = asyncio.Semaphore(limit)
+    _JOB_SEMAPHORES[loop] = (limit, semaphore)
+    return semaphore
+
+
 def _require_admin_token(request: Request) -> None:
     expected = os.getenv("PROSPECTUS_ADMIN_TOKEN", "").strip()
     if not expected:
@@ -299,6 +319,9 @@ def _require_admin_token(request: Request) -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    with JOB_LOCK:
+        active_ids = set(JOB_TASKS.keys())
+    await asyncio.to_thread(AUDIT_STORE.recover_interrupted_tasks, active_ids)
     await asyncio.to_thread(run_retention_from_env, ROOT, task_root=_task_log_root)
     interval_hours = max(0.0, float(os.getenv("PROSPECTUS_RETENTION_INTERVAL_HOURS", "24")))
     retention_task: asyncio.Task[None] | None = None
@@ -718,20 +741,6 @@ def _runtime_trace_info() -> dict:
 async def _process_job(job_id: str, workflow_id: str, context: WorkflowContext) -> None:
     steps = dict(context.input_val.get("steps") or {"preflight": "queued", "prospectus": "queued", "periodic_report": "queued", "comparison": "queued"})
     active_stage = None
-    _update_job(
-        job_id, status="running", stage="starting", message="后台核对已开始",
-        started_at=_utc_now(), steps=dict(steps),
-    )
-    AUDIT_STORE.record_event(job_id, "job_started", {"workflow_id": workflow_id})
-    rule_snapshot = context.input_val.get("rule_snapshot")
-    if isinstance(rule_snapshot, dict) and context.trace_callback:
-        context.trace_callback({"kind": "artifact", "path": "rules/rule_snapshot.json", "content": {
-            "scope": rule_snapshot.get("scope"),
-            "rules_version": rule_snapshot.get("rules_version"),
-            "protocol_version": rule_snapshot.get("protocol_version"),
-            "prompt_version": rule_snapshot.get("prompt_version"),
-            "files": rule_snapshot.get("files", {}),
-        }})
 
     def record_progress(event: dict) -> None:
         if event.get("event") != "workflow.progress":
@@ -752,7 +761,23 @@ async def _process_job(job_id: str, workflow_id: str, context: WorkflowContext) 
         })
 
     try:
-        result = await _run_comparison(workflow_id, context, record_progress)
+        async with _get_job_semaphore():
+            _update_job(
+                job_id, status="running", stage="starting", message="后台核对已开始",
+                started_at=_utc_now(), steps=dict(steps),
+            )
+            AUDIT_STORE.record_event(job_id, "job_started", {"workflow_id": workflow_id})
+            rule_snapshot = context.input_val.get("rule_snapshot")
+            if isinstance(rule_snapshot, dict) and context.trace_callback:
+                context.trace_callback({"kind": "artifact", "path": "rules/rule_snapshot.json", "content": {
+                    "scope": rule_snapshot.get("scope"),
+                    "rules_version": rule_snapshot.get("rules_version"),
+                    "protocol_version": rule_snapshot.get("protocol_version"),
+                    "prompt_version": rule_snapshot.get("prompt_version"),
+                    "files": rule_snapshot.get("files", {}),
+                }})
+
+            result = await _run_comparison(workflow_id, context, record_progress)
         blocked = bool((result.get("preflight") or {}).get("blocked"))
         final_steps = dict(steps)
         if not blocked:
@@ -1294,7 +1319,7 @@ def _mark_job_interrupted(job_id: str, job: dict | None = None, active_stage: st
         AUDIT_STORE.save_job(job_id, target)
 
 
-@app.post("/api/jobs/{job_id}/cancel")
+@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(_require_admin_token)])
 async def cancel_comparison_job(job_id: str) -> dict:
     with JOB_LOCK:
         job = JOBS.get(job_id)
@@ -1360,7 +1385,7 @@ async def list_comparison_jobs() -> dict:
 async def query_comparison_tasks(
     q: str = Query("", max_length=200),
     workflow_id: Literal["prospectus-periodic-comparison", "product-summary-verification"] | None = None,
-    status: Literal["queued", "running", "completed", "failed"] | None = None,
+    status: Literal["queued", "running", "completed", "failed", "interrupted"] | None = None,
     result_status: str | None = Query(None, max_length=40),
     start_date: date | None = None,
     end_date: date | None = None,
@@ -1379,7 +1404,13 @@ async def query_comparison_tasks(
     for job in summaries:
         if workflow_id and (job.get("workflow_id") or "prospectus-periodic-comparison") != workflow_id:
             continue
-        if status and job.get("status") != status:
+        if status == "interrupted":
+            if not (job.get("status") == "failed" and job.get("stage") == "interrupted"):
+                continue
+        elif status == "failed":
+            if job.get("status") != "failed" or job.get("stage") == "interrupted":
+                continue
+        elif status and job.get("status") != status:
             continue
         if result_status and job.get("result_status") != result_status:
             continue
