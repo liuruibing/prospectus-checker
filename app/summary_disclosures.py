@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError
+import pymupdf
 
 from app.chapter_sources import markdown_rows
 from app.fee_reference import FeeQuery, compare_verified_facts
@@ -528,15 +529,27 @@ async def extract_disclosures(
     parsed_years = {(fact["evidence"][0]["source_id"], fact["year"]) for fact in facts if target}
     notes = policy["fee_notes"] if kind == "fees" else {"performance_note": policy["performance_note"]}
     if role == "product_summary":
+        contract_start = _date((metadata or {}).get("contract_start_date"))
+        parsed_year_ints = [int(y) for _, y in parsed_years if str(y).isdigit()]
+        chart_excludes_founding_year = bool(
+            kind == "performance"
+            and parsed_year_ints
+            and contract_start is not None
+            and min(parsed_year_ints) > contract_start.year
+        )
         for key in notes:
             matched_note = False
+            anchors = (
+                [["不代表未来"]]
+                if key == "performance_note" and chart_excludes_founding_year
+                else policy["note_evidence"][key]
+            )
             for prefer_text in (True, False):
                 for index, source in enumerate(sources):
                     if prefer_text and source.get("source_kind") == "image_ocr":
                         continue
                     if not prefer_text and source.get("source_kind") != "image_ocr":
                         continue
-                    anchors = policy["note_evidence"][key]
                     if not any(_text(term) in _text(source["raw_text"]) for term in anchors[0]):
                         continue
                     following = sources[index + 1:index + 5]
@@ -700,6 +713,20 @@ def _share(fact: dict, metadata: dict) -> str:
 
 
 _FEE_VALUE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?(?:%|万元|元)")
+_BARE_FEE_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _normalize_estimated_fee_value(category: str, value: str, policy: dict) -> str | None:
+    text = _text(value)
+    if _FEE_VALUE.fullmatch(text):
+        return text
+    if category in policy.get("estimated_fee_categories", []) and _BARE_FEE_AMOUNT.fullmatch(text):
+        try:
+            if Decimal(text.replace(",", "")) >= 100:
+                return f"{text}元"
+        except Exception:
+            return None
+    return None
 
 
 def _fee_table_facts(catalogue: dict, policy: dict, notes: list[dict]) -> list[dict]:
@@ -710,17 +737,20 @@ def _fee_table_facts(catalogue: dict, policy: dict, notes: list[dict]) -> list[d
 
     def add(label: str, value: str, sources: list[dict]) -> None:
         category = aliases.get(_text(label))
-        if not category or not _FEE_VALUE.fullmatch(_text(value)):
+        if not category:
+            return
+        normalized_value = _normalize_estimated_fee_value(category, value, policy)
+        if not normalized_value:
             return
         proof = _verified_fields([(label, [value])], sources)
         if not proof:
             return
-        estimated = (category in policy["estimated_fee_categories"] and _text(value).endswith("元")
+        estimated = (category in policy["estimated_fee_categories"] and normalized_value.endswith("元")
                      and bool(estimate_note))
         proof = [{**source, "quote": source["raw_text"]} for source in proof]
         if estimated:
             proof.extend(estimate_note["evidence"])
-        facts.append({"kind": "fee", "category": category, "value": value, "evidence": proof,
+        facts.append({"kind": "fee", "category": category, "value": normalized_value, "evidence": proof,
                       "amount_type": "annual_estimate" if estimated else None})
 
     for rows, sources in _table_units(catalogue):
@@ -754,11 +784,19 @@ def fee_items(facts: list[dict], metadata: dict, policy: dict) -> list[dict]:
     grouped = {}
     for fact in facts:
         category = aliases.get(_text(fact.get("category")))
-        value = _text(fact.get("value"))
+        raw_value = _text(fact.get("value"))
+        value = _normalize_estimated_fee_value(category, raw_value, policy) if category else None
         text = _text(_quote(fact))
-        if (fact.get("kind") != "fee" or not category or not any(re.search(
-                rf"(?<![\d.,+\-]){re.escape(value)}(?![\d.,])", _text(source["quote"]))
-                for source in fact["evidence"])
+        if not category or not value:
+            continue
+        match_candidates = (
+            (value, value.removesuffix("元"))
+            if category in policy.get("estimated_fee_categories", []) and value.endswith("元")
+            else (value,)
+        )
+        if (fact.get("kind") != "fee" or not any(
+                re.search(rf"(?<![\d.,+\-]){re.escape(candidate)}(?![\d.,])", _text(source["quote"]))
+                for source in fact["evidence"] for candidate in match_candidates)
                 or not any(_text(label) in text for label in categories[category])):
             continue
         unit = re.search(r"(%|万元|元)$", value)
@@ -1026,6 +1064,7 @@ def performance_items(target: list[dict], reports: dict[str, list[dict]], *,
                       documents: dict[str, dict], policy: dict) -> list[dict]:
     summary = _meta(documents["product_summary"])
     compiled = _date(summary.get("compiled_date"))
+    contract_start = _date(summary.get("contract_start_date"))
     latest = compiled.year - 1 if compiled else None
     group, key = "投资信息", policy["performance_item"]
     rows = _performance_rows(target, summary)
@@ -1040,7 +1079,21 @@ def performance_items(target: list[dict], reports: dict[str, list[dict]], *,
         end = _date(metadata.get("period_end"))
         if end and end.month == 12 and end.day == 31:
             report_rows[role] = _performance_rows(facts, metadata, report_year=end.year)
-    results = _note_items(target, {"performance_note": policy["performance_note"]}, group, policy)
+    chart_excludes_founding_year = bool(
+        rows and contract_start is not None and min(year for year, _ in rows) > contract_start.year
+    )
+    note_policy = (
+        {
+            **policy,
+            "note_evidence": {
+                **policy["note_evidence"],
+                "performance_note": [["不代表未来"]],
+            },
+        }
+        if chart_excludes_founding_year
+        else policy
+    )
+    results = _note_items(target, {"performance_note": policy["performance_note"]}, group, note_policy)
     if not rows or latest is None:
         results.append(_item(key, "历年业绩", group, "UNRESOLVED", "概要编制日期或年度图表明细未核验"))
         return results
@@ -1155,6 +1208,160 @@ def performance_items(target: list[dict], reports: dict[str, list[dict]], *,
             reference=ref_text, refs=ref_evidence,
         ))
     return results
+
+
+def _crop_chart_year_strip(image_path: Path, year_index: int, total_years: int) -> bytes | None:
+    """Crop and 4x-zoom a vertical strip centered on a single year's bars and labels."""
+    if not image_path.is_file() or total_years <= 0 or year_index < 0 or year_index >= total_years:
+        return None
+    try:
+        with pymupdf.open(str(image_path)) as doc:
+            if doc.page_count < 1:
+                return None
+            page = doc[0]
+            w = float(page.rect.width)
+            h = float(page.rect.height)
+            if w <= 0 or h <= 0:
+                return None
+            cx = 0.08 + 0.90 * (year_index + 0.5) / total_years
+            half_width = 1.15 / total_years
+            clip = pymupdf.Rect(
+                w * max(0.0, cx - half_width),
+                0.0,
+                w * min(1.0, cx + half_width),
+                h,
+            )
+            zoom = max(2.5, min(4.0, 1400.0 / max(clip.width, clip.height, 1.0)))
+            return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False).tobytes("png")
+    except Exception:
+        return None
+
+
+def _chart_years_from_evidence(evidence: list[dict]) -> list[int]:
+    years: list[int] = []
+    for src in evidence:
+        raw = str(src.get("raw_text") or "")
+        for rows in (markdown_rows(match[0]) for match in re.finditer(r"(?m)(?:^[ \t]*\|[^\n]+\|[ \t]*(?:\n|$))+", raw)):
+            for row in rows[1:]:
+                if not row:
+                    continue
+                m = re.match(r"^(20\d{2})\b", _text(row[0]))
+                if m:
+                    yr = int(m.group(1))
+                    if yr not in years:
+                        years.append(yr)
+        if years:
+            break
+    return years
+
+
+def _chart_image_path(catalogues: dict[str, dict], role: str, evidence: list[dict]) -> Path | None:
+    archive_path = ((catalogues.get(role) or {}).get("reader_context") or {}).get("archive_path")
+    if not archive_path or not evidence:
+        return None
+    asset = str((evidence[0] or {}).get("locator") or "").strip()
+    if not asset.startswith("assets/"):
+        return None
+    candidate = Path(archive_path) / asset
+    return candidate if candidate.is_file() else None
+
+
+async def reverify_chart_mismatches(
+    perf_results: list[dict],
+    catalogues: dict[str, dict],
+    *,
+    provider: Any,
+    policy: dict,
+) -> list[dict]:
+    """Re-read mismatched years between two OCR charts at 4x zoom; only flip to MATCH when both sides concur."""
+    if provider is None or not hasattr(provider, "generate_multimodal_text"):
+        return perf_results
+    prefix = f"{policy['performance_item']}_"
+    candidates: list[tuple[dict, int]] = []
+    for item in perf_results:
+        item_id = str(item.get("item_id") or "")
+        if item.get("status") != "MISMATCH" or not item_id.startswith(prefix):
+            continue
+        if (item.get("reference") or {}).get("role") != "previous_product_summary":
+            continue
+        sum_ev = (item.get("summary") or {}).get("evidence") or []
+        ref_ev = (item.get("reference") or {}).get("evidence") or []
+        if not sum_ev or not ref_ev:
+            continue
+        if not all(s.get("source_kind") == "image_ocr" for s in sum_ev) or not all(s.get("source_kind") == "image_ocr" for s in ref_ev):
+            continue
+        m = re.match(rf"^{re.escape(prefix)}(20\d{{2}})_", item_id)
+        if m:
+            candidates.append((item, int(m.group(1))))
+
+    if not candidates or len(candidates) > 4:
+        return perf_results
+
+    system_prompt = (
+        "你是基金信息披露图表高精数字复核助手。"
+        "你只能严格读取图片上真实印出的 45° 倾斜百分比数字，绝不要猜测或估算。"
+        "请特别逐位辨认容易混淆的 45° 斜字数字：1 与 7、3 与 5、0/6/8/9、小数点位置与负号 `-`。"
+        "只输出严格 JSON，不要解释文字。"
+    )
+
+    for item, year in candidates:
+        sum_ev = (item.get("summary") or {}).get("evidence") or []
+        ref_ev = (item.get("reference") or {}).get("evidence") or []
+        cur_years = _chart_years_from_evidence(sum_ev)
+        prev_years = _chart_years_from_evidence(ref_ev)
+        cur_path = _chart_image_path(catalogues, "product_summary", sum_ev)
+        prev_path = _chart_image_path(catalogues, "previous_product_summary", ref_ev)
+        if not cur_path or not prev_path or year not in cur_years or year not in prev_years:
+            continue
+        crop_cur = _crop_chart_year_strip(cur_path, cur_years.index(year), len(cur_years))
+        crop_prev = _crop_chart_year_strip(prev_path, prev_years.index(year), len(prev_years))
+        if not crop_cur or not crop_prev:
+            continue
+
+        user_prompt = (
+            f"请复核 {year} 年两张局部放大柱状图上方的两个精确百分比数值。\n"
+            "第 1 张图来自本期产品资料概要，第 2 张图来自上一期产品资料概要；左侧（蓝色）为净值增长率，右侧（红色）为业绩比较基准收益率。\n"
+            "只返回严格 JSON："
+            f'{{"year": {year}, "current": {{"fund_return": "...%", "benchmark_return": "...%"}}, '
+            '"previous": {"fund_return": "...%", "benchmark_return": "...%"}}}'
+        )
+        try:
+            raw = await provider.generate_multimodal_text(system_prompt, user_prompt, [crop_cur, crop_prev])
+            data, _ = read_model_json(str(raw))
+            if not isinstance(data, dict):
+                continue
+            cur = data.get("current") or {}
+            prev = data.get("previous") or {}
+            cur_f = _text(cur.get("fund_return"))
+            cur_b = _text(cur.get("benchmark_return"))
+            prev_f = _text(prev.get("fund_return"))
+            prev_b = _text(prev.get("benchmark_return"))
+            if not all(_PERCENT.fullmatch(v) for v in (cur_f, cur_b, prev_f, prev_b)):
+                continue
+            if Decimal(cur_f[:-1]) == Decimal(prev_f[:-1]) and Decimal(cur_b[:-1]) == Decimal(prev_b[:-1]):
+                reason = "上一期产品资料概要：经局部放大复核，净值增长率与业绩基准均一致"
+                short = summarize_reason(reason)
+                cur_text = f"{cur_f} / {cur_b}"
+                prev_text = f"{prev_f} / {prev_b}"
+                item["status"] = "MATCH"
+                item["comparison_status"] = "MATCH"
+                item["reason"] = reason
+                item["short_reason"] = short
+                item["summary"]["raw_text"] = cur_text
+                for ref_key in ("reference", "selected_reference"):
+                    if isinstance(item.get(ref_key), dict):
+                        item[ref_key]["status"] = "MATCH"
+                        item[ref_key]["reason"] = reason
+                        item[ref_key]["short_reason"] = short
+                        item[ref_key]["raw_text"] = prev_text
+                refs_map = item.get("references") or {}
+                if isinstance(refs_map.get("previous_product_summary"), dict):
+                    refs_map["previous_product_summary"].update(
+                        status="MATCH", reason=reason, short_reason=short, raw_text=prev_text,
+                    )
+        except Exception:
+            continue
+    return perf_results
 
 
 def performance_sources(documents: dict[str, dict], quarters: list[str]) -> list[str]:

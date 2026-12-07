@@ -1064,6 +1064,37 @@ def test_extract_prospectus_portfolio_period_covers_corpus_patterns():
     ]) is None
 
 
+def test_extract_prospectus_performance_period_covers_corpus_patterns():
+    cases = [
+        (
+            "nav_performance",
+            [{"page": 3, "text": "有关财务数据截止日为2025 年9 月30 日，净值表现截止日为2025 年6 月30 日。"}],
+            {"value": "2025-06-30", "page": 3},
+        ),
+        (
+            "financial_and_nav",
+            [{"page": 2, "text": "有关财务数据和净值表现截止日为2024年12月31日"}],
+            {"value": "2024-12-31", "page": 2},
+        ),
+        (
+            "fund_performance_cutoff",
+            [{"page": 2, "text": "本招募说明书所载内容截止日为2026年1月16日，基金\n业绩表现截止日为2025年12月31日。"}],
+            {"value": "2025-12-31", "page": 2},
+        ),
+    ]
+    for name, pages, expected in cases:
+        found = extraction.extract_prospectus_performance_period(pages)
+        assert found is not None, name
+        for key, value in expected.items():
+            assert found[key] == value, (name, key, found)
+
+    assert extraction.extract_prospectus_performance_period([{"page": 3, "text": "所载内容截止日为2025年9月30日。"}]) is None
+    assert extraction.extract_prospectus_performance_period([
+        {"page": 2, "text": "净值表现截止日为2025年06月30日"},
+        {"page": 55, "text": "净值表现截止日为2025年09月30日"},
+    ]) is None
+
+
 def test_anydoc_sections_preserves_native_prose_over_headerless_ocr_block():
     rule_id = "investment.portfolio_notes"
     rule_texts = {rule["rule_id"]: Path(rule["file"]).read_text(encoding="utf-8") for rule in MODULE_RULES}

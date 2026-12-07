@@ -1006,3 +1006,116 @@ def test_share_class_collapses_generic_single_share_placeholders_without_affecti
     assert by_key[("2024 年 全部基金份额", "nav_growth_rate")] == "MATCH"
     assert by_key[("2024 年 全部基金份额", "benchmark_return_rate")] == "MATCH"
     assert "全部基金份额 类" not in (modules[0].get("review_message") or "")
+
+
+def test_runtime_check_performance_excludes_q3_and_short_circuits_mismatched_since_inception(monkeypatch):
+    import asyncio
+    from app import runtime
+
+    calls: list[str] = []
+
+    async def fail_if_called(**kwargs):
+        calls.append(kwargs["filename"])
+        raise AssertionError(f"analyze_document should not be called: {kwargs['filename']}")
+
+    monkeypatch.setattr(runtime, "analyze_document", fail_if_called)
+    preflight = {
+        "prospectus": {
+            "fund_name": "测试基金",
+            "date_interval": {"start": "2025-12-16", "end": "2025-12-16"},
+            "performance_period_end_interval": {"start": "2025-06-30", "end": "2025-06-30"},
+        },
+        "periodic_report": {
+            "fund_name": "测试基金",
+            "report_subtype": "quarterly",
+            "report_quarter": 3,
+            "date_interval": {"start": "2025-09-30", "end": "2025-09-30"},
+            "report_send_date_interval": {"start": "2025-10-28", "end": "2025-10-28"},
+        },
+    }
+    payload = {
+        "prospectus_filename": "prospectus.pdf", "prospectus_content": b"%PDF",
+        "periodic_filename": "q3-2025.pdf", "periodic_content": b"%PDF",
+    }
+    modules, extra_docs = asyncio.run(
+        runtime._check_performance(runtime.WorkflowContext(input_val=payload, provider=None), payload, preflight)
+    )
+    assert calls == []
+    assert extra_docs == {}
+    by_id = {m["rule_id"]: m for m in modules}
+    assert by_id["performance.annual_performance"]["status"] == "NOT_APPLICABLE"
+    assert by_id["performance.since_inception"]["status"] == "UNRESOLVED"
+    assert "2025-06-30" in by_id["performance.since_inception"]["review_message"]
+    assert "2025-09-30" in by_id["performance.since_inception"]["review_message"]
+
+
+def test_runtime_check_performance_keeps_q4_and_falls_back_without_perf_period_end(monkeypatch):
+    import asyncio
+    from app import runtime
+
+    p_2025 = {
+        **_row(2025, None, "10.00%", "8.00%"),
+        "label": "2025.01.01-2025.12.31",
+        "start_date": "2025-01-01",
+        "end_date": "2025-12-31",
+    }
+    p_inception = {
+        **_row(2025, None, "50.00%", "30.00%"),
+        "label": "自基金合同生效起至今",
+        "period_year": None, "period_start": None, "period_end": None,
+    }
+    target = {
+        **_document("prospectus.pdf", "2025-12-31", []),
+        "modules": [
+            {"rule_id": "performance.annual_performance", "status": "EXTRACTED", "rows": [p_2025]},
+            {"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [p_inception]},
+        ],
+    }
+    target["document_info"].update(fund_name="测试基金", period_end="2025-12-31")
+    target["metadata"].update(fund_name="测试基金", period_end="2025-12-31")
+    target["metadata_evidence"] = {"period_end": {"status": "LOCATED", "quote": "2025 年12 月31 日"}}
+
+    r_2025 = {
+        **_row(2025, None, "10.00%", "8.00%"),
+        "label": "过去一年",
+        "period_year": None, "period_start": None, "period_end": None,
+    }
+    r_2025["row_evidence"]["quote"] = "过去一年 10.00% 8.00%"
+    q4_doc = {
+        **_document("q4-2025.pdf", "2026-01-20", []),
+        "modules": [
+            {"rule_id": "performance.annual_performance", "status": "EXTRACTED", "rows": [r_2025]},
+            {"rule_id": "performance.since_inception", "status": "EXTRACTED", "rows": [p_inception]},
+        ],
+    }
+    q4_doc["document_info"].update(fund_name="测试基金", report_subtype="quarterly", report_quarter=4, period_end="2025-12-31")
+    q4_doc["metadata_evidence"] = {"period_end": {"status": "QUOTE_ONLY", "quote": "2025-12-31"}}
+
+    seen_rules: dict[str, set[str]] = {}
+
+    async def fake_analyze_document(*, filename, content, role, provider, force_refresh=False, trace_callback=None, rule_snapshot=None):
+        seen_rules[filename] = set((rule_snapshot or {}).get("rule_texts", {}).keys())
+        return dict(target if filename == "prospectus.pdf" else q4_doc)
+
+    monkeypatch.setattr(runtime, "analyze_document", fake_analyze_document)
+    # Note: no performance_period_end_interval in preflight -> must fall back normally without skipping since_inception
+    preflight = {
+        "prospectus": {"fund_name": "测试基金", "date_interval": {"start": "2026-02-01", "end": "2026-02-01"}},
+        "periodic_report": {
+            "fund_name": "测试基金", "report_subtype": "quarterly", "report_quarter": 4,
+            "date_interval": {"start": "2025-12-31", "end": "2025-12-31"},
+            "report_send_date_interval": {"start": "2026-01-20", "end": "2026-01-20"},
+        },
+    }
+    payload = {
+        "prospectus_filename": "prospectus.pdf", "prospectus_content": b"%PDF",
+        "periodic_filename": "q4-2025.pdf", "periodic_content": b"%PDF",
+    }
+    modules, _ = asyncio.run(
+        runtime._check_performance(runtime.WorkflowContext(input_val=payload, provider=None), payload, preflight)
+    )
+    assert seen_rules["prospectus.pdf"] == {"performance.annual_performance", "performance.since_inception"}
+    assert seen_rules["q4-2025.pdf"] == {"performance.annual_performance", "performance.since_inception"}
+    by_id = {m["rule_id"]: m for m in modules}
+    assert by_id["performance.annual_performance"]["checks"][0]["status"] == "MATCH"
+    assert by_id["performance.since_inception"]["status"] == "MATCH"

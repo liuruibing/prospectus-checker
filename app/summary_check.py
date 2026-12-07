@@ -27,7 +27,7 @@ from app.domain import quoted_dates
 from app.reason_summary import summarize_reason
 from app.summary_disclosures import (
     eligible_quarters, extract_disclosures, fee_items, load_policy, performance_items,
-    performance_sources, prechecked_disclosures, route_portfolio_rule,
+    performance_sources, prechecked_disclosures, reverify_chart_mismatches, route_portfolio_rule,
 )
 
 
@@ -646,32 +646,87 @@ def _isolated_payload_batches(items: list[dict[str, Any]], budget: int = MODEL_P
     return batches
 
 
+def _combine_fallback_parts(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    merged = dict(parts[0])
+    sources: dict[str, dict[str, Any]] = {}
+    units: dict[str, dict[str, Any]] = {}
+    table_contexts: dict[str, Any] = {}
+    for part in parts:
+        for source in part.get("fallback_candidates", []):
+            sources.setdefault(source["source_id"], source)
+        for unit in part.get("logical_units", []):
+            key = unit.get("unit_id") or json.dumps(unit, ensure_ascii=False, sort_keys=True)
+            units.setdefault(key, unit)
+        for ctx in part.get("table_context", []):
+            key = json.dumps(ctx, ensure_ascii=False, sort_keys=True) if isinstance(ctx, (dict, list)) else str(ctx)
+            table_contexts.setdefault(key, ctx)
+    merged["fallback_candidates"] = list(sources.values())
+    merged["logical_units"] = list(units.values())
+    if "table_context" in merged or table_contexts:
+        merged["table_context"] = list(table_contexts.values())
+    return merged
+
+
 def _merge_fallback_contexts(items: list[dict[str, Any]], budget: int = MODEL_PAYLOAD_CHARACTERS) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Keep one item's related source chapters together when they fit the model budget."""
+    """Keep one item's related source chapters together when they fit the model budget, else sub-batch by chapter."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for item in items:
         grouped.setdefault(item["item_id"], []).append(item)
 
-    merged_items = []
+    merged_items: list[dict[str, Any]] = []
     oversized: dict[str, int] = {}
     for item_id, parts in grouped.items():
-        merged = dict(parts[0])
-        sources = {}
-        units = {}
-        for part in parts:
-            for source in part.get("fallback_candidates", []):
-                sources.setdefault(source["source_id"], source)
-            for unit in part.get("logical_units", []):
-                key = unit.get("unit_id") or json.dumps(unit, ensure_ascii=False, sort_keys=True)
-                units.setdefault(key, unit)
-        merged["fallback_candidates"] = list(sources.values())
-        merged["logical_units"] = list(units.values())
+        merged = _combine_fallback_parts(parts)
         size = _json_size(_shared_context([merged]))
-        if size > budget:
+        if size <= budget:
+            merged_items.append(merged)
+            continue
+        if len(parts) == 1:
             oversized[item_id] = size
             continue
-        merged_items.append(merged)
+
+        packed_for_item: list[dict[str, Any]] = []
+        current_parts: list[dict[str, Any]] = []
+        current_merged: dict[str, Any] | None = None
+        for part in parts:
+            single = _combine_fallback_parts([part])
+            single_size = _json_size(_shared_context([single]))
+            if single_size > budget:
+                oversized[item_id] = max(oversized.get(item_id, 0), single_size)
+                continue
+            if not current_parts:
+                current_parts = [part]
+                current_merged = single
+                continue
+            candidate = _combine_fallback_parts([*current_parts, part])
+            if _json_size(_shared_context([candidate])) <= budget:
+                current_parts.append(part)
+                current_merged = candidate
+            else:
+                if current_merged is not None:
+                    packed_for_item.append(current_merged)
+                current_parts = [part]
+                current_merged = single
+        if current_merged is not None:
+            packed_for_item.append(current_merged)
+        merged_items.extend(packed_for_item)
     return merged_items, oversized
+
+
+def _fallback_outcome_rank(outcome: dict[str, Any] | None) -> int:
+    if not isinstance(outcome, dict) or not outcome:
+        return -2
+    status = outcome.get("status")
+    if status == "FOUND":
+        comparison = outcome.get("comparison_status")
+        if comparison == "MATCH":
+            return 4
+        if comparison == "MISMATCH":
+            return 3
+        return 2
+    if status == "UNRESOLVED":
+        return 1 if outcome.get("evidence") else 0
+    return -1
 
 
 def _shared_context(items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1105,6 +1160,75 @@ def _filter_unavailable_metadata_refs(
         normalized_conditions.append(item)
     normalized["review_condition_assessments"] = normalized_conditions
     return normalized
+
+
+def _backfill_verified_condition_evidence(
+    assessment: dict[str, Any], verified_source_ids: list[str],
+) -> dict[str, Any]:
+    """Backfill verified dual-side evidence when an explicit CLEAR condition omitted repeating IDs."""
+    conditions = assessment.get("review_condition_assessments")
+    if not verified_source_ids or not isinstance(conditions, list):
+        return assessment
+    normalized = dict(assessment)
+    updated_conditions = []
+    for condition in conditions:
+        if (
+            isinstance(condition, dict)
+            and condition.get("status") == "CLEAR"
+            and not condition.get("source_ids")
+            and not condition.get("metadata_refs")
+            and not condition.get("rejected_metadata_refs")
+            and str(condition.get("reason") or "").strip()
+        ):
+            updated_conditions.append({**condition, "source_ids": list(verified_source_ids)})
+        else:
+            updated_conditions.append(condition)
+    normalized["review_condition_assessments"] = updated_conditions
+    return normalized
+
+
+def _effective_primary_coverage_status(
+    coverage_status: Any,
+    uncovered_aspects: Any,
+    primary_status: Any,
+) -> str:
+    """Downgrade contradictory COMPLETE + uncovered_aspects on UNRESOLVED primary lookups to PARTIAL."""
+    status = coverage_status if coverage_status in {"COMPLETE", "PARTIAL", "NOT_FOUND", "UNKNOWN"} else "UNKNOWN"
+    has_uncovered = isinstance(uncovered_aspects, list) and any(
+        isinstance(aspect, str) and aspect.strip() for aspect in uncovered_aspects
+    )
+    if status == "COMPLETE" and has_uncovered and primary_status == "UNRESOLVED":
+        return "PARTIAL"
+    return status
+
+
+def _documents_with_verified_contract_start_date(
+    documents: dict[str, dict[str, Any]], results: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Populate product_summary metadata contract_start_date from verified comparison/precheck results."""
+    summary_doc = documents.get("product_summary") or {}
+    summary_meta = summary_doc.get("metadata") or {}
+    if summary_meta.get("contract_start_date"):
+        return documents
+    start_item = next(
+        (item for item in results if isinstance(item, dict) and item.get("item_id") == "contract_start_date"),
+        None,
+    )
+    if not start_item:
+        return documents
+    raw_start = (
+        (start_item.get("summary") or {}).get("raw_text")
+        or ((start_item.get("facts") or {}).get("target") or {}).get("value")
+        or ""
+    )
+    parsed = quoted_dates(str(raw_start))
+    if len(parsed) != 1:
+        return documents
+    updated_meta = {**summary_meta, "contract_start_date": next(iter(parsed))}
+    return {
+        **documents,
+        "product_summary": {**summary_doc, "metadata": updated_meta},
+    }
 
 
 def _primary_lookup_reference(
@@ -1782,6 +1906,7 @@ async def compare_product_summary(
             prompt = (
                 f"逐项处理本组 {len(batch)} 个核对项，完整返回每个item_id。业务含义、来源要求和比较方法仅依据该项中文规则与执行计划。"
                 "当前包的coverage说明分包范围；未提供的单元不代表未披露。已核验的verified_target和verified_primary_reference是锁定事实，必须原样保留。"
+                "若某项中文规则明确规定“不因报告截止日早于概要编制日就自动待确认”（例如基金经理名单相同且定期报告未列离任或变更冲突），则在原文已核实双方名单一致且无离任/变更冲突时，对应复核条件应标CLEAR、比较结论应标MATCH，不得以“无法确认报告期后是否发生变动”为由标UNRESOLVED。"
                 "候选未命中、证据不足或引用无法核验时返回UNRESOLVED，不得推断为未披露。\nJSON结构：\n"
                 + json.dumps(schema, ensure_ascii=False) + "\n字段与证据包：\n"
                 + json.dumps(shared if "context_pool" in shared else batch, ensure_ascii=False)
@@ -2294,7 +2419,7 @@ async def compare_product_summary(
                     "仅检查每项列出的完整章节原文或完整逻辑单元。verified_target存在时是锁定事实，禁止重新提取或修改，summary_candidates为空是正常情况。"
                     "找到字段返回FOUND；当前包未披露返回NOT_FOUND_IN_SCOPE；字段身份或证据不清返回UNRESOLVED。"
                     "分包未命中不代表整章或全文未披露，程序会在所有分包检查后汇总覆盖。若参考章节已完整查看但内容确不含规则要求的可比口径，将coverage_status设为NOT_FOUND并在reason说明原因。标签和值可跨页，必须引用原始source_id。"
-                    "只按执行计划指向的参考文档角色查找，并遵循该项中文规则。未完整检查所有分包/章节前不能确认未披露。逐条返回执行计划中的全部复核条件；若条件只针对未采用的来源或未发生的流程分支（包括‘未采用招募说明书/其他文件’等否定型来源约束且无原文可引），标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明原因；CLEAR必须引用支持条件判断的source_id或metadata_refs，严禁两项均为空时标CLEAR。不要比较候选以外内容；若字段拆分为日期/数值/明细，请同时按fields[*].field名填充summary_fields和primary_fields；所有reason须用自然中文业务语言表达，严禁出现coverage、batch_count、source_id、metadata_refs、英文字段路径或英文状态名。严格返回JSON："
+                    "只按执行计划指向的参考文档角色查找，并遵循该项中文规则。未完整检查所有分包/章节前不能确认未披露。逐条返回执行计划中的全部复核条件；若条件只针对未采用的来源或未发生的流程分支（包括‘未采用招募说明书/其他文件’等否定型来源约束且无原文可引），标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明原因；CLEAR必须引用支持条件判断的source_id或metadata_refs，严禁两项均为空时标CLEAR。若某项中文规则明确规定“不因报告截止日早于概要编制日就自动待确认”（例如基金经理名单相同且定期报告未列离任或变更冲突），则在原文已核实双方名单一致且无离任/变更冲突时，对应复核条件应标CLEAR、比较结论应标MATCH，不得以“无法确认报告期后是否发生变动”为由标UNRESOLVED。不要比较候选以外内容；若字段拆分为日期/数值/明细，请同时按fields[*].field名填充summary_fields和primary_fields；所有reason须用自然中文业务语言表达，严禁出现coverage、batch_count、source_id、metadata_refs、英文字段路径或英文状态名。严格返回JSON："
                     "{\"items\":[{\"item_id\":\"stable-rule-id\",\"summary_value\":\"\",\"summary_fields\":{},\"summary_source_ids\":[],\"primary_status\":\"FOUND|NOT_FOUND_IN_SCOPE|CONFIRMED_ABSENT|UNRESOLVED\",\"primary_value\":\"\",\"primary_fields\":{},\"primary_source_ids\":[],\"applicability_status\":\"CONFIRMED|NOT_REQUIRED|UNRESOLVED\",\"coverage_status\":\"COMPLETE|PARTIAL|NOT_FOUND|UNKNOWN\",\"uncovered_aspects\":[],\"review_condition_assessments\":[{\"condition_index\":0,\"status\":\"CLEAR|NOT_APPLICABLE|REVIEW_REQUIRED|UNRESOLVED\",\"source_ids\":[],\"metadata_refs\":[],\"reason\":\"\"}],\"comparison_status\":\"MATCH|MISMATCH|UNRESOLVED\",\"reason\":\"\"}]}\n"
                     + json.dumps(_shared_context(payload_batch), ensure_ascii=False)
                 )
@@ -2471,9 +2596,11 @@ async def compare_product_summary(
             if verified_primary_ref else []
         )
         primary_fact_verified = primary_status in {"MATCH", "MISMATCH", "UNRESOLVED"} and bool(verified_primary_ref)
-        primary_coverage_status = primary_ref.get("coverage_status")
-        if primary_coverage_status not in {"COMPLETE", "PARTIAL", "NOT_FOUND", "UNKNOWN"}:
-            primary_coverage_status = "UNKNOWN"
+        primary_coverage_status = _effective_primary_coverage_status(
+            primary_ref.get("coverage_status"),
+            primary_ref.get("uncovered_aspects"),
+            primary_status,
+        )
         lookup_override = value.get("primary_lookup_status_override")
         primary_applicability = primary_ref.get("applicability_status", "UNRESOLVED")
         target_role = rule_input["execution_plan"]["target_role"]
@@ -2622,7 +2749,8 @@ async def compare_product_summary(
             "按每项的中文规则和执行计划，在规则声明的补充来源中查找目标事实。不得把主来源中已经核实的事实、值或引用改写，也不得用补充来源覆盖主来源明确报告的相反事实。mode=select 表示规则声明的来源切换条件已满足；mode=candidate_review 表示主来源状态尚未确认，需要独立审核补充来源本身是否满足中文规则。candidate_review 不是拒绝使用该来源的标志：若规则允许在主来源未确认时独立核验补充来源，且候选原文、目标原文和适用上下文满足规则要求，应返回 status=FOUND、applicability_status=CONFIRMED，执行器会据此采用该来源；若规则要求先确认主来源缺失，或候选自身适用性无法确认，则返回 UNRESOLVED。不得仅因主来源状态为UNKNOWN或UNRESOLVED就否定一个规则允许独立核验的候选来源，也不得把主来源状态不确定表述成已确认未披露。候选适用性审核仍须依据原文及规则要求确认身份、合同关系、生效时点和口径；只有适用性确认后才可采用。"
             "顶层source_ids只用于证明value来自本请求的fallback_candidates，必须且只能引用这些补充来源的source_id；不得把verified_target_candidates或verified_primary_reference的source_id混入顶层source_ids。目标侧证据已由执行器预先核验，不需要在顶层重复引用；review_condition_assessments.source_ids则可引用该条件实际需要的目标、主来源或补充来源证据，但只能引用本请求中存在的source_id。引用必须逐字复制该项允许来源中的source_id，并能在来源记录中找到；source_id同时作为context_pool.sources的键和来源记录字段。候选可能分处相邻单元格或跨页逻辑单元，请结合完整上下文绑定标签和值，但只引用原始证据ID。作出‘候选未提供该事实’或‘没有该费率/数据’的结论前，必须检查该项全部fallback_candidates中的raw_text、row_text、cell_text及logical_units；只要其中存在直接支持目标事实的原文，就应引用该source_id并评估适用性，不能声称候选没有提供。"
             "filename_date_*是从文件名开头规范日期读取的独立候选元数据，不等同PDF内文日期；仅在对应中文规则允许、且与文件内容相容时作为辅助依据，并用metadata_refs引用，不能覆盖PDF内文中的相反日期。version_date_*是预检根据PDF内可确认版本日期或符合PDF日期范围的文件名日期归并出的招募说明书版本日期事实；仅在该项中文规则允许使用版本日期时引用，并用metadata_refs引用。"
-            "日期条件须按规则声明的精度比较。若规则允许日期精确到日并规定同日可用，且两日期元数据均精确到日、日期值相同，则该日期条件为CLEAR；不得因缺少日内时分或无法推断先后而标UNRESOLVED。若日期精度不同、值不同或存在相反原文证据，仍按中文规则处理。"
+            "日期条件须按规则声明的精度比较。若规则允许日期精确到日并规定同日可用，且两日期元数据均精确到日、日期值相同，则该日期条件为CLEAR；不得因缺少日内时分或无法推断先后而标UNRESOLVED。除非正文已明确披露较晚的未来生效日期原文，否则同日版本不得以‘无法确认正文是否另有未来生效日期’为由标UNRESOLVED。若日期精度不同、值不同或存在相反原文证据，仍按中文规则处理。"
+            "当全部复核条件均已判为CLEAR或NOT_APPLICABLE（包含基金身份与版本日期同日或不晚于条件）、且补充原文已完整覆盖目标事实并与主来源无矛盾时，必须将status设为FOUND、applicability_status设为CONFIRMED、comparison_status设为MATCH，不得在所有条件均已CLEAR后仍返回UNRESOLVED。"
             "适用期间、身份、单位、性质及比较口径均依该项中文规则判断；不确定时保持UNRESOLVED。数字、日期、代码等事实值须由引用原文（含表格表头/单位与可见文档元数据）直接支持。"
             "如果规则execution_plan.comparison.fields声明了多个字段或需要拆分日期、数值、年份/类别明细，请同时按fields[*].field名填充fields（如{\"data_cutoff_date\":\"2025-12-31\",\"percentage\":{\"权益投资\":\"99.13%\"}}）；子项字典只填入双方同一层级的实际披露分项，忽略合计行与占比为‘-’的空行。"
             "逐条评估执行计划review_conditions。复核条件由原文支持时标CLEAR并引用source_id；由输入提供的结构化文档元数据支持时标CLEAR，并在metadata_refs中引用准确的‘文档角色.字段名’；只针对未采用来源或未发生流程分支时标NOT_APPLICABLE，source_ids和metadata_refs均留空并说明原因；条件触发或信息不足时分别标REVIEW_REQUIRED或UNRESOLVED。metadata_refs只能引用当前输入中实际提供的字段；所有reason须用自然中文业务语言表达，严禁出现coverage、batch_count、source_id、metadata_refs、英文字段路径或英文状态名。严格返回JSON：{\"items\":[{\"item_id\":\"stable-rule-id\",\"status\":\"FOUND|UNRESOLVED\",\"applicability_status\":\"CONFIRMED|NOT_REQUIRED|UNRESOLVED\",\"comparison_status\":\"MATCH|MISMATCH|UNRESOLVED\",\"review_condition_assessments\":[{\"condition_index\":0,\"status\":\"CLEAR|NOT_APPLICABLE|REVIEW_REQUIRED|UNRESOLVED\",\"source_ids\":[],\"metadata_refs\":[],\"reason\":\"\"}],\"value\":\"\",\"fields\":{},\"source_ids\":[],\"reason\":\"\"}]}\n"
@@ -2716,7 +2844,11 @@ async def compare_product_summary(
             for item_id, examined_ids, outcome in batch_outcomes:
                 if examined_ids:
                     rule_inputs[item_id].setdefault("fallback_examined_source_ids", set()).update(examined_ids)
-                fallback_outcomes[item_id] = outcome
+                if (
+                    item_id not in fallback_outcomes
+                    or _fallback_outcome_rank(outcome) > _fallback_outcome_rank(fallback_outcomes.get(item_id))
+                ):
+                    fallback_outcomes[item_id] = outcome
     results = []
     target_fact_records = []
     selected_reference_fact_records = []
@@ -2770,9 +2902,11 @@ async def compare_product_summary(
         # must never erase the evidence and value already found in the report.
         primary_reference_value = reference_value if reference_evidence else None
         primary_evidence = list(reference_evidence)
-        primary_coverage_status = ref.get("coverage_status")
-        if primary_coverage_status not in {"COMPLETE", "PARTIAL", "NOT_FOUND", "UNKNOWN"}:
-            primary_coverage_status = "UNKNOWN"
+        primary_coverage_status = _effective_primary_coverage_status(
+            ref.get("coverage_status"),
+            ref.get("uncovered_aspects"),
+            ref_status,
+        )
         primary_uncovered_aspects = ref.get("uncovered_aspects")
         if not isinstance(primary_uncovered_aspects, list):
             primary_uncovered_aspects = []
@@ -2857,6 +2991,15 @@ async def compare_product_summary(
             condition_source_ids = (
                 allowed_summary_ids[item_id] | allowed_primary_ids[item_id] | allowed_fallback_ids[item_id]
                 if use_fallback_reference else allowed_summary_ids[item_id] | allowed_primary_ids[item_id]
+            )
+            valid_condition_ids = condition_source_ids & set(valid_sources)
+            verified_pair_ids = list(dict.fromkeys(
+                src["source_id"]
+                for src in [*summary_evidence, *reference_evidence]
+                if isinstance(src, dict) and src.get("source_id") in valid_condition_ids
+            ))
+            condition_assessment = _backfill_verified_condition_evidence(
+                condition_assessment, verified_pair_ids,
             )
             review_conditions_clear = _review_conditions_are_clear(
                 rule, condition_assessment, condition_source_ids, set(valid_sources),
@@ -3064,13 +3207,14 @@ async def compare_product_summary(
                 item["reference"].update(status=item["status"], reason=item["reason"])
 
         results.extend(prechecked.values())
-        performance_roles = performance_sources(documents, quarters)
+        disclosure_docs = _documents_with_verified_contract_start_date(documents, results)
+        performance_roles = performance_sources(disclosure_docs, quarters)
         requested = [("fees", "product_summary"), ("performance", "product_summary")]
         requested.extend(("performance", role) for role in performance_roles)
         raw_disclosures = await asyncio.gather(*(
             extract_disclosures(
                 disclosure_provider, catalogues[role], policy, kind,
-                warnings=warnings, metadata=documents[role].get("metadata"),
+                warnings=warnings, metadata=disclosure_docs[role].get("metadata"),
             )
             for kind, role in requested
         ), return_exceptions=True)
@@ -3083,12 +3227,16 @@ async def compare_product_summary(
                 raise extracted
             disclosures[(kind, role)] = extracted
         results.extend(fee_items(disclosures.get(("fees", "product_summary"), []),
-                                 documents["product_summary"].get("metadata") or {}, policy))
-        results.extend(performance_items(
+                                 disclosure_docs["product_summary"].get("metadata") or {}, policy))
+        perf_results = performance_items(
             disclosures.get(("performance", "product_summary"), []),
             {role: disclosures.get(("performance", role), []) for role in performance_roles},
-            documents=documents, policy=policy,
-        ))
+            documents=disclosure_docs, policy=policy,
+        )
+        perf_results = await reverify_chart_mismatches(
+            perf_results, catalogues, provider=disclosure_provider, policy=policy,
+        )
+        results.extend(perf_results)
         if trace:
             trace({"kind": "artifact", "path": "comparison/disclosure_checks.json", "content": [
                 item for item in results if item["item_id"] in portfolio_ids

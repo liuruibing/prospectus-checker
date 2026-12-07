@@ -157,3 +157,40 @@ def test_compiled_plan_is_required_for_new_summary_tasks():
     assert len(rules) == 19
     assert all(rule["execution_plan"]["search_intent"]["include_continuations"] for rule in rules)
     assert all(rule["preferred_sections_by_role"] for rule in rules)
+
+
+def test_fallback_contexts_subbatch_when_combined_chapters_exceed_budget():
+    from app.summary_check import _fallback_outcome_rank, _json_size, _shared_context
+
+    part_a = {
+        "item_id": "investment_objective",
+        "fallback_candidates": [{"source_id": "s1", "raw_text": "A" * 160}],
+        "logical_units": [{"unit_id": "u1", "text": "B" * 160}],
+    }
+    part_b = {
+        "item_id": "investment_objective",
+        "fallback_candidates": [{"source_id": "s2", "raw_text": "C" * 160}],
+        "logical_units": [{"unit_id": "u2", "text": "D" * 160}],
+    }
+    single_size = max(_json_size(_shared_context([part_a])), _json_size(_shared_context([part_b])))
+    combined_size = _json_size(_shared_context([{
+        "item_id": "investment_objective",
+        "fallback_candidates": part_a["fallback_candidates"] + part_b["fallback_candidates"],
+        "logical_units": part_a["logical_units"] + part_b["logical_units"],
+    }]))
+    assert single_size < combined_size
+
+    merged, oversized = _merge_fallback_contexts([part_a, part_b], budget=single_size + 50)
+    assert not oversized
+    assert len(merged) == 2
+    assert {src["source_id"] for src in merged[0]["fallback_candidates"]} == {"s1"}
+    assert {src["source_id"] for src in merged[1]["fallback_candidates"]} == {"s2"}
+
+    # A single part exceeding budget is still flagged as oversized
+    single_oversized_merged, single_oversized = _merge_fallback_contexts([part_a], budget=single_size - 10)
+    assert single_oversized_merged == []
+    assert "investment_objective" in single_oversized
+
+    # Found outcomes outrank later unresolved chapters
+    assert _fallback_outcome_rank({"status": "FOUND", "comparison_status": "MATCH"}) > _fallback_outcome_rank({"status": "UNRESOLVED"})
+    assert _fallback_outcome_rank({"status": "FOUND", "comparison_status": "MISMATCH"}) > _fallback_outcome_rank({"status": "UNRESOLVED", "evidence": [{"source_id": "x"}]})

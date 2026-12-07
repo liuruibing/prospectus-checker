@@ -753,3 +753,79 @@ def test_admin_token_protects_write_endpoints_when_configured(monkeypatch):
     )
     assert res_bearer.status_code == 200
 
+
+def test_cancel_comparison_job_endpoint_and_live_task(tmp_path, monkeypatch):
+    import asyncio
+    from app.runtime import WorkflowContext
+
+    store = TaskAuditStore(tmp_path / "tasks")
+    monkeypatch.setattr(main, "AUDIT_STORE", store)
+    jobs_map = OrderedDict()
+    job_tasks = {}
+    monkeypatch.setattr(main, "JOBS", jobs_map)
+    monkeypatch.setattr(main, "JOB_TASKS", job_tasks)
+    monkeypatch.delenv("PROSPECTUS_ADMIN_TOKEN", raising=False)
+
+    completed_id = "completed-job-123"
+    store.create_task(completed_id, {"job_id": completed_id, "status": "completed", "stage": "completed"}, {}, {})
+    stale_running_id = "stale-running-123"
+    store.create_task(stale_running_id, {"job_id": stale_running_id, "status": "running", "stage": "comparison"}, {}, {})
+
+    client = TestClient(main.app)
+    assert client.post("/api/jobs/nonexistent-job-999/cancel").status_code == 404
+    assert client.post(f"/api/jobs/{completed_id}/cancel").status_code == 409
+
+    res_stale = client.post(f"/api/jobs/{stale_running_id}/cancel")
+    assert res_stale.status_code == 200
+    assert res_stale.json()["status"] == "interrupted"
+    stale_after = store.load_job(stale_running_id)
+    assert stale_after["status"] == "failed"
+    assert stale_after["stage"] == "interrupted"
+
+    started = asyncio.Event if hasattr(asyncio, "Event") else None
+    assert started is not None
+
+    async def _run_live_cancel():
+        live_id = "live-running-123"
+        live_job = {
+            "job_id": live_id,
+            "run_id": live_id,
+            "workflow_id": "product-summary-verification",
+            "status": "queued",
+            "stage": "queued",
+            "steps": {"preflight": "pending", "comparison": "pending"},
+        }
+        store.create_task(live_id, live_job, {}, {})
+        jobs_map[live_id] = dict(live_job)
+        entered = asyncio.Event()
+
+        async def _slow_compare(workflow_id, context, progress_cb):
+            progress_cb({
+                "event": "workflow.progress",
+                "data": {"stage": "comparison", "step_status": "running", "message": "核对中"},
+            })
+            entered.set()
+            await asyncio.sleep(30)
+            return {}
+
+        monkeypatch.setattr(main, "_run_comparison", _slow_compare)
+        ctx = WorkflowContext(input_val={"documents": {}}, provider=main.provider, run_id=live_id)
+        task = asyncio.create_task(main._process_job(live_id, "product-summary-verification", ctx))
+        job_tasks[live_id] = task
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        resp = await main.cancel_comparison_job(live_id)
+        assert resp == {"cancelled": True, "job_id": live_id, "status": "interrupted"}
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        saved = store.load_job(live_id)
+        assert saved["status"] == "failed"
+        assert saved["stage"] == "interrupted"
+        assert saved["steps"]["comparison"] == "interrupted"
+        assert live_id not in jobs_map
+        assert live_id not in job_tasks
+
+    asyncio.run(_run_live_cancel())
+

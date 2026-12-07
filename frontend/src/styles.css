@@ -290,8 +290,14 @@ button, input { font: inherit; }
 .batch-group-type { width: 26px; height: 26px; flex: 0 0 26px; display: grid; place-items: center; border-radius: 4px; color: #fff; background: var(--blue-9); font-size: 12px; font-weight: 600; }
 .batch-group-type.summary { background: var(--green-11); }
 .batch-group-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 0 60px; }
-.batch-group-fields label { display: flex; flex-direction: column; gap: 5px; color: var(--slate-11); font-size: 12px; }
-.batch-group-fields .el-select { width: 100%; }
+.batch-group-fields label { min-width: 0; display: flex; flex-direction: column; gap: 5px; color: var(--slate-11); font-size: 12px; }
+.batch-group-fields .el-select { width: 100%; min-width: 0; }
+.batch-group-fields .el-select__tags { max-width: calc(100% - 30px) !important; flex-wrap: nowrap; overflow: hidden; }
+.batch-group-fields .el-select__tags > span { display: flex; align-items: center; max-width: 100%; min-width: 0; }
+.batch-group-fields .el-select__tags .el-tag { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.batch-group-fields .el-select__tags .el-tag:not(:first-child) { flex: 0 0 auto; }
+.batch-group-fields .el-select__tags-text { display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch-group-fields .el-select__tags .el-tag__close { flex: 0 0 auto; }
 .batch-match-note { color: var(--amber-11); font-size: 12px; line-height: 1.4; }
 .batch-missing-alert { margin-top: 0; }
 .batch-submit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 6px; color: var(--slate-11); font-size: 12px; }

@@ -487,27 +487,74 @@ def source_catalogue_batches(
         grouped.setdefault(table_key, []).append((source_id, record))
 
     batches: list[dict[str, Any]] = []
-    for (page, table_index), entries in grouped.items():
+    current: list[dict] = []
+    current_common: dict[str, Any] | None = None
+    current_header: dict[str, Any] | None = None
+    current_header_row0: list[str] | None = None
+    current_col_count = 0
+    current_size = 0
+    prev_page: int | None = None
+
+    for (page, table_index), entries in sorted(grouped.items()):
         entries.sort(key=lambda item: int((item[1].get("source_ref") or {}).get("row", 0)))
         page_tables = tables.get(page, [])
         table = page_tables[table_index] if table_index < len(page_tables) else {}
-        header_rows = table.get("matrix", [])[:3]
+        matrix = table.get("matrix", [])
+        header_rows = matrix[:3]
         header = {"page": page, "table": table_index, "headers": header_rows}
         table_headings = _table_headings_for_rows(entries, markdown_tables, headings)
         common = {"section_headings": table_headings}
-        current: list[dict] = []
-        current_size = len(json.dumps({**common, "table": header, "rows": []}, ensure_ascii=False))
+
+        first_data_row = int((entries[0][1].get("source_ref") or {}).get("row", 0))
+        header_row0 = [str(cell).strip() for cell in matrix[0]] if first_data_row > 0 and matrix else None
+        col_count = len(matrix[0]) if matrix else 0
+        same_repeated_header = (
+            header_row0 is not None
+            and current_header_row0 is not None
+            and header_row0 == current_header_row0
+        )
+        headerless_continuation = (
+            first_data_row == 0
+            and current_col_count > 0
+            and col_count == current_col_count
+        )
+        can_continue = (
+            current
+            and prev_page is not None
+            and page == prev_page + 1
+            and table_index == 0
+            and current_common == common
+            and (same_repeated_header or headerless_continuation)
+        )
+        if not can_continue:
+            if current and current_common is not None and current_header is not None:
+                batches.append({**current_common, "table": current_header, "rows": current})
+                current = []
+            current_common = common
+            current_header = header
+            current_header_row0 = header_row0
+            current_col_count = col_count or (len(entries[0][1].get("cells") or []) if entries else 0)
+            current_size = len(json.dumps({**common, "table": header, "rows": []}, ensure_ascii=False))
+
         for source_id, record in entries:
             row = {"source_id": source_id, "page": record["page"], "cells": record["cells"]}
             row_size = len(json.dumps(row, ensure_ascii=False)) + 1
             if current and current_size + row_size > max_chars:
-                batches.append({**common, "table": header, "rows": current})
+                batches.append({**current_common, "table": current_header, "rows": current})
                 current = []
+                current_common = common
+                current_header = header
+                if header_row0 is not None:
+                    current_header_row0 = header_row0
+                if col_count:
+                    current_col_count = col_count
                 current_size = len(json.dumps({**common, "table": header, "rows": []}, ensure_ascii=False))
             current.append(row)
             current_size += row_size
-        if current:
-            batches.append({**common, "table": header, "rows": current})
+        prev_page = page
+
+    if current and current_common is not None and current_header is not None:
+        batches.append({**current_common, "table": current_header, "rows": current})
     return batches
 
 

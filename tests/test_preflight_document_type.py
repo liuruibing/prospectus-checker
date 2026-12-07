@@ -399,6 +399,22 @@ def test_document_metadata_extracts_portfolio_period_end_for_prospectus():
     assert "2025年06月30日" in (metadata["portfolio_period_end_quote"] or "")
 
 
+def test_document_metadata_extracts_performance_period_end_for_prospectus():
+    metadata = _document_metadata(
+        "示例基金更新的招募说明书.pdf",
+        _pdf_bytes(
+            "示例基金更新的招募说明书\n"
+            "二〇二五年十二月十六日\n"
+            "重要提示\n"
+            "有关财务数据截止日为2025 年9 月30 日，净值表现截止日为2025 年6 月30 日。"
+        ),
+        "prospectus",
+    )
+
+    assert metadata["performance_period_end_interval"] == {"start": "2025-06-30", "end": "2025-06-30"}
+    assert "2025 年6 月30 日" in (metadata["performance_period_end_quote"] or "")
+
+
 def test_document_metadata_handles_chinese_numeral_periodic_lof_and_cover_summary_date():
     periodic = _document_metadata(
         "富国天惠成长混合型证券投资基金(LOF)二0二五年第4季度报告.pdf",

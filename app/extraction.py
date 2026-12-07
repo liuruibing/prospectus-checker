@@ -2093,6 +2093,34 @@ def extract_prospectus_portfolio_period(pages: list[dict[str, Any]]) -> dict[str
     return selected
 
 
+def extract_prospectus_performance_period(pages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Extract a prospectus's unambiguous fund-performance cutoff date when explicitly stated."""
+    date_pattern = r"20\d{2}\s*(?:年\s*\d{1,2}\s*月\s*\d{1,2}\s*日?|[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2})"
+    cutoff_rx = re.compile(
+        rf"(?P<quote>(?:(?:更新\s*)?(?:本\s*基金\s*|基金\s*)?(?:投资组合报告\s*和\s*)?"
+        rf"(?:(?:有关\s*)?(?:财务数据和\s*)?净值表现|(?:本\s*基金\s*|基金\s*)?业绩(?:表现)?))"
+        rf"\s*[，,]?\s*(?:所载)?(?:内容|数据)?\s*"
+        rf"(?:截止至?|截至|数据截至|截止日(?:期)?(?:为|是)?)\s*(?:为|是|至|[:：])?\s*(?P<date>{date_pattern}))"
+    )
+    candidates: list[dict[str, Any]] = []
+    for page in pages:
+        page_num = int(page.get("page") or 1)
+        clean_text = _strip_toc_lines(unicodedata.normalize("NFKC", str(page.get("text") or "")))
+        for match in cutoff_rx.finditer(clean_text):
+            dates = sorted(_iso_dates(match.group("date")))
+            if len(dates) == 1:
+                candidates.append({
+                    "page": page_num,
+                    "quote": re.sub(r"\s+", " ", match.group("quote")).strip(),
+                    "value": dates[0],
+                })
+    if not candidates:
+        return None
+    if len({item["value"] for item in candidates}) != 1:
+        return None
+    return dict(candidates[0])
+
+
 def _verify_metadata(document: Any, pages: list[dict[str, Any]], raw: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     info: dict[str, Any] = {}
     proofs: dict[str, Any] = {}

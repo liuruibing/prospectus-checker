@@ -8,7 +8,7 @@ from typing import Any
 
 import pymupdf as fitz
 
-from app.extraction import extract_prospectus_portfolio_period
+from app.extraction import extract_prospectus_performance_period, extract_prospectus_portfolio_period
 
 
 _DATE_PATTERN = re.compile(
@@ -343,6 +343,8 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
         portfolio_period_end_interval: tuple[date, date] | None = None
         portfolio_period_end_quote: str | None = None
         portfolio_report_subtype: str | None = None
+        performance_period_end_interval: tuple[date, date] | None = None
+        performance_period_end_quote: str | None = None
         if role == "prospectus":
             date_interval, date_quote = _matching_date(first_text if auto_mode else cover_text)
             date_label = "招募说明书封面日期"
@@ -380,6 +382,14 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
                     portfolio_period_end_interval = (parsed_portfolio_date, parsed_portfolio_date)
                     portfolio_period_end_quote = portfolio_info.get("quote")
                     portfolio_report_subtype = portfolio_info.get("report_subtype")
+                except ValueError:
+                    pass
+            performance_info = extract_prospectus_performance_period(page_records)
+            if performance_info:
+                try:
+                    parsed_performance_date = date.fromisoformat(performance_info["value"])
+                    performance_period_end_interval = (parsed_performance_date, parsed_performance_date)
+                    performance_period_end_quote = performance_info.get("quote")
                 except ValueError:
                     pass
         elif role == "product_summary":
@@ -485,6 +495,8 @@ def _document_metadata(filename: str, content: bytes, role: str) -> dict[str, An
             "portfolio_period_end_interval": _serialize_interval(portfolio_period_end_interval),
             "portfolio_period_end_quote": portfolio_period_end_quote,
             "portfolio_report_subtype": portfolio_report_subtype,
+            "performance_period_end_interval": _serialize_interval(performance_period_end_interval),
+            "performance_period_end_quote": performance_period_end_quote,
             "display_date_label": display_date_label,
             "display_date_interval": _serialize_interval(display_date_interval),
             "display_date_quote": display_date_quote,

@@ -234,6 +234,69 @@ def test_review_condition_rejects_unknown_metadata_reference():
     }, set(), set(), available_metadata_refs={"periodic_report.sent_date"})
 
 
+def test_backfill_verified_condition_evidence_recovers_omitted_ids_safely():
+    from app.summary_check import _backfill_verified_condition_evidence
+
+    rule = {"execution_plan": {"review_conditions": ["双方原文一致", "未采用补充来源", "待确认情形"]}}
+    allowed = {"summary-1", "report-1"}
+
+    # Empty source_ids/metadata_refs on CLEAR condition with non-empty reason inherits verified dual-side IDs
+    raw = {
+        "review_condition_assessments": [
+            {"condition_index": 0, "status": "CLEAR", "source_ids": [], "metadata_refs": [], "reason": "双方名称完全一致"},
+            {"condition_index": 1, "status": "NOT_APPLICABLE", "source_ids": [], "metadata_refs": [], "reason": "未采用招募说明书"},
+            {"condition_index": 2, "status": "CLEAR", "source_ids": ["report-1"], "metadata_refs": [], "reason": "原文明确"},
+        ],
+    }
+    assert not _review_conditions_are_clear(rule, raw, allowed, allowed)
+    backfilled = _backfill_verified_condition_evidence(raw, ["summary-1", "report-1"])
+    assert backfilled["review_condition_assessments"][0]["source_ids"] == ["summary-1", "report-1"]
+    assert backfilled["review_condition_assessments"][1]["source_ids"] == []
+    assert _review_conditions_are_clear(rule, backfilled, allowed, allowed)
+
+    # Fabricated metadata ref rejected earlier must NOT be masked by backfill
+    filtered = _filter_unavailable_metadata_refs({
+        "review_condition_assessments": [
+            {"condition_index": 0, "status": "CLEAR", "source_ids": [], "metadata_refs": ["periodic_report.made_up"], "reason": "伪造字段"},
+            {"condition_index": 1, "status": "NOT_APPLICABLE", "source_ids": [], "metadata_refs": [], "reason": "未采用招募说明书"},
+            {"condition_index": 2, "status": "CLEAR", "source_ids": ["report-1"], "metadata_refs": [], "reason": "原文明确"},
+        ],
+    }, set())
+    backfilled_rejected = _backfill_verified_condition_evidence(filtered, ["summary-1", "report-1"])
+    assert backfilled_rejected["review_condition_assessments"][0]["source_ids"] == []
+    assert not _review_conditions_are_clear(rule, backfilled_rejected, allowed, allowed)
+
+    # UNRESOLVED conditions must stay untouched
+    unresolved = {
+        "review_condition_assessments": [
+            {"condition_index": 0, "status": "UNRESOLVED", "source_ids": [], "metadata_refs": [], "reason": "存在冲突"},
+            {"condition_index": 1, "status": "NOT_APPLICABLE", "source_ids": [], "metadata_refs": [], "reason": "未采用招募说明书"},
+            {"condition_index": 2, "status": "CLEAR", "source_ids": ["report-1"], "metadata_refs": [], "reason": "原文明确"},
+        ],
+    }
+    assert not _review_conditions_are_clear(rule, _backfill_verified_condition_evidence(unresolved, ["summary-1", "report-1"]), allowed, allowed)
+
+
+def test_effective_primary_coverage_and_verified_contract_start_date_helpers():
+    from app.summary_check import (
+        _documents_with_verified_contract_start_date,
+        _effective_primary_coverage_status,
+    )
+
+    assert _effective_primary_coverage_status("COMPLETE", ["未复述具体量化限制"], "UNRESOLVED") == "PARTIAL"
+    assert _effective_primary_coverage_status("COMPLETE", ["忽略"], "MATCH") == "COMPLETE"
+    assert _effective_primary_coverage_status("COMPLETE", [], "UNRESOLVED") == "COMPLETE"
+    assert _effective_primary_coverage_status(None, [], "UNRESOLVED") == "UNKNOWN"
+
+    docs = {"product_summary": {"filename": "a.pdf", "metadata": {"compiled_date": "2025-11-24"}}}
+    results = [
+        {"item_id": "contract_start_date", "summary": {"raw_text": "基金合同生效日：2012年5月4日"}},
+    ]
+    enriched = _documents_with_verified_contract_start_date(docs, results)
+    assert enriched["product_summary"]["metadata"]["contract_start_date"] == "2012-05-04"
+    assert "contract_start_date" not in docs["product_summary"]["metadata"]
+
+
 def test_metadata_reference_allowlist_omits_missing_or_empty_facts():
     assert _available_metadata_reference_ids({
         "product_summary": {"metadata": {"fund_code": "050011", "fund_name": None}},

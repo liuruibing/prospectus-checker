@@ -746,3 +746,163 @@ def test_disclosure_completeness_skips_non_performance_images_and_prefers_text_n
     fee_facts = asyncio.run(extract_disclosures(CountingProvider(), fee_cat, policy, "fees"))
     note_facts = [f for f in fee_facts if f.get("kind") == "note"]
     assert note_facts and all(src.get("source_kind") != "image_ocr" for f in note_facts for src in f["evidence"])
+
+
+def test_performance_note_requires_founding_clause_only_when_founding_year_in_chart():
+    policy = load_policy()
+    year_src = {"source_id": "y1", "quote": "| 2015 | 7.10% | 5.58% |", "raw_text": "| 2015 | 7.10% | 5.58% |"}
+    note_src = {
+        "source_id": "n1",
+        "quote": "注：业绩表现截止日期2024年12月31日。基金过往业绩不代表未来表现。",
+        "raw_text": "注：业绩表现截止日期2024年12月31日。基金过往业绩不代表未来表现。",
+    }
+    facts = [
+        {
+            "kind": "year", "label": "2015", "year": "2015",
+            "fund_return": "7.10%", "benchmark_return": "5.58%",
+            "verified_percent_table": True, "evidence": [year_src],
+        },
+        {"kind": "note", "key": "performance_note", "evidence": [note_src]},
+    ]
+
+    # Chart starts at 2015 after 2012 founding -> only "不代表未来" is required
+    old_fund_docs = {"product_summary": doc(compiled_date="2025-11-24", contract_start_date="2012-05-04")}
+    old_items = performance_items(facts, {}, documents=old_fund_docs, policy=policy)
+    old_note = next(item for item in old_items if item["item_id"] == "performance_note")
+    assert old_note["status"] == "MATCH"
+
+    # Chart includes 2015 founding year -> missing partial-year clause keeps UNRESOLVED
+    young_fund_docs = {"product_summary": doc(compiled_date="2025-11-24", contract_start_date="2015-05-04")}
+    young_items = performance_items(facts, {}, documents=young_fund_docs, policy=policy)
+    young_note = next(item for item in young_items if item["item_id"] == "performance_note")
+    assert young_note["status"] == "UNRESOLVED"
+
+
+def test_extract_disclosures_deterministically_extracts_old_fund_performance_note():
+    policy = load_policy()
+    perf_chart = "| 年度 | 净值增长率 | 业绩比较基准收益率 |\n|---|---|---|\n| 2015 | 7.10% | 5.58% |"
+    perf_note = "注：业绩表现截止日期2024年12月31日。基金过往业绩不代表未来表现。"
+    perf_cat = catalogue("product_summary", [perf_chart, perf_note], "基金净值表现")
+    perf_cat["pages"][0]["sources"][0]["source_kind"] = "image_ocr"
+
+    calls = []
+
+    class CountingProvider:
+        async def generate_text(self, system, prompt):
+            calls.append(1)
+            return '{"items":[]}'
+
+    meta = {"compiled_date": "2025-11-24", "contract_start_date": "2012-05-04"}
+    facts = asyncio.run(extract_disclosures(CountingProvider(), perf_cat, policy, "performance", metadata=meta))
+    assert calls == []
+    items = performance_items(facts, {}, documents={"product_summary": doc(**meta)}, policy=policy)
+    note_item = next(item for item in items if item["item_id"] == "performance_note")
+    assert note_item["status"] == "MATCH"
+
+
+def test_fee_table_facts_supports_bare_estimated_amounts_and_standard_note():
+    policy = load_policy()
+    fee_cat = {
+        "role": "product_summary",
+        "filename": "样本AB概要.pdf",
+        "pages": [{"sources": [
+            {"source_id": "f1", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "费用类别", "row_text": "费用类别 | 收费方式/年费率或金额", "bbox": [0, 0, 10, 10]},
+            {"source_id": "f2", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "收费方式/年费率或金额", "row_text": "费用类别 | 收费方式/年费率或金额", "bbox": [0, 0, 10, 10]},
+            {"source_id": "f3", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "审计费用", "row_text": "审计费用 | 80,000.00", "bbox": [0, 0, 10, 10]},
+            {"source_id": "f4", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "80,000.00", "row_text": "审计费用 | 80,000.00", "bbox": [0, 0, 10, 10]},
+            {"source_id": "f5", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "信息披露费", "row_text": "信息披露费 | 120,000.00", "bbox": [0, 0, 10, 10]},
+            {"source_id": "f6", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"], "raw_text": "120,000.00", "row_text": "信息披露费 | 120,000.00", "bbox": [0, 0, 10, 10]},
+            {"source_id": "n1", "document_role": "product_summary", "page": 3, "section_id": "s1",
+             "section_path": ["（二）基金运作相关费用"],
+             "raw_text": "注：2、本基金运作相关费用年金额为基金整体承担费用，非单个份额类别费用，且年金额为预估值，最终实际金额以基金定期报告披露为准。",
+             "row_text": "注：2、本基金运作相关费用年金额为基金整体承担费用，非单个份额类别费用，且年金额为预估值，最终实际金额以基金定期报告披露为准。",
+             "bbox": [0, 0, 10, 10]},
+        ]}],
+        "reader_context": {
+            "status": "READY",
+            "verification": {"ok": True},
+            "logical_units": [{
+                "kind": "table",
+                "pages": [3],
+                "markdown": "| 费用类别 | 收费方式/年费率或金额 |\n|---|---|\n| 审计费用 | 80,000.00 |\n| 信息披露费 | 120,000.00 |",
+                "source_ids": ["f1", "f2", "f3", "f4", "f5", "f6"],
+            }],
+        },
+        "chapters": [],
+    }
+
+    class UnusedProvider:
+        async def generate_text(self, system, prompt):
+            return '{"items":[]}'
+
+    facts = asyncio.run(extract_disclosures(UnusedProvider(), fee_cat, policy, "fees"))
+    audit = next(f for f in facts if f.get("kind") == "fee" and f.get("category") == "审计费用")
+    disc = next(f for f in facts if f.get("kind") == "fee" and f.get("category") == "信息披露费")
+    assert audit["value"] == "80,000.00元" and audit["amount_type"] == "annual_estimate"
+    assert disc["value"] == "120,000.00元" and disc["amount_type"] == "annual_estimate"
+    note_results = fee_items(facts, {"compiled_date": "2026-09-21", "fund_code": "050011"}, policy)
+    note_item = next(it for it in note_results if it["item_id"] == "fee_estimate_note")
+    assert note_item["status"] == "MATCH"
+
+
+def test_reverify_chart_mismatches_flips_only_when_recheck_agrees(tmp_path):
+    import pymupdf
+    from app.summary_disclosures import _item, reverify_chart_mismatches
+
+    policy = load_policy()
+    cur_dir = tmp_path / "cur"
+    prev_dir = tmp_path / "prev"
+    (cur_dir / "assets").mkdir(parents=True)
+    (prev_dir / "assets").mkdir(parents=True)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1000, 470), False)
+    pix.clear_with(245)
+    (cur_dir / "assets" / "p0002-image2.png").write_bytes(pix.tobytes("png"))
+    (prev_dir / "assets" / "p0002-image2.png").write_bytes(pix.tobytes("png"))
+
+    table_md = "| 年份 | 净值增长率 | 业绩基准收益率 |\n|---|---:|---:|\n| 2020 | 29.09% | 27.21% |\n| 2022 | -20.32% | -21.63% |"
+    cur_ev = [{"source_id": "s1", "source_kind": "image_ocr", "locator": "assets/p0002-image2.png", "raw_text": table_md}]
+    prev_ev = [{"source_id": "r1", "source_kind": "image_ocr", "locator": "assets/p0002-image2.png", "raw_text": table_md}]
+    catalogues = {
+        "product_summary": {"reader_context": {"archive_path": str(cur_dir)}},
+        "previous_product_summary": {"reader_context": {"archive_path": str(prev_dir)}},
+    }
+
+    class FakeVision:
+        def __init__(self, responses):
+            self.responses = responses
+            self.calls = 0
+
+        async def generate_multimodal_text(self, sys_p, usr_p, images):
+            assert len(images) == 2
+            self.calls += 1
+            for yr, payload in self.responses.items():
+                if f"{yr} 年" in usr_p:
+                    return json.dumps(payload, ensure_ascii=False)
+            return "{}"
+
+    # 0 mismatches -> 0 calls
+    no_diff = [_item("annual_nav_performance_chart_2020_", "2020 年业绩", "投资信息", "MATCH", "一致", role="previous_product_summary", target="29.09% / 27.21%", evidence=cur_ev, reference="29.09% / 27.21%", refs=prev_ev)]
+    v0 = FakeVision({})
+    asyncio.run(reverify_chart_mismatches(no_diff, catalogues, provider=v0, policy=policy))
+    assert v0.calls == 0
+
+    # 2020 agrees after 4x crop -> flips to MATCH; 2022 genuinely differs -> stays MISMATCH
+    mismatches = [
+        _item("annual_nav_performance_chart_2020_", "2020 年业绩", "投资信息", "MISMATCH", "存在差异", role="previous_product_summary", target="29.09% / 27.21%", evidence=cur_ev, reference="29.09% / 27.27%", refs=prev_ev),
+        _item("annual_nav_performance_chart_2022_", "2022 年业绩", "投资信息", "MISMATCH", "存在差异", role="previous_product_summary", target="-20.32% / -21.63%", evidence=cur_ev, reference="-20.32% / -21.65%", refs=prev_ev),
+    ]
+    v1 = FakeVision({
+        "2020": {"year": 2020, "current": {"fund_return": "29.09%", "benchmark_return": "27.21%"}, "previous": {"fund_return": "29.09%", "benchmark_return": "27.21%"}},
+        "2022": {"year": 2022, "current": {"fund_return": "-20.32%", "benchmark_return": "-21.63%"}, "previous": {"fund_return": "-20.32%", "benchmark_return": "-21.65%"}},
+    })
+    updated = asyncio.run(reverify_chart_mismatches(mismatches, catalogues, provider=v1, policy=policy))
+    assert v1.calls == 2
+    assert updated[0]["status"] == "MATCH"
+    assert updated[0]["reference"]["raw_text"] == "29.09% / 27.21%"
+    assert updated[1]["status"] == "MISMATCH"

@@ -176,3 +176,41 @@ def test_unbound_raster_rules_require_review_instead_of_passing_character_check(
     assert result['verification']['ok']
     assert result['status']=='REQUIRES_REVIEW'
     assert any(w['code']=='UNRESOLVED_RASTER_RULES' for w in result['warnings'])
+
+
+def test_convert_pdf_bytes_preserves_native_raster_image_resolution():
+    native_pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1000, 470), False)
+    native_pix.clear_with(245)
+    png_bytes = native_pix.tobytes("png")
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((54, 80), "Annual performance chart")
+        page.insert_image(pymupdf.Rect(54, 200, 504, 387.5), stream=png_bytes)
+        pdf_bytes = pdf.tobytes()
+
+    result = convert_pdf_bytes(pdf_bytes)
+    assert result["assets"]
+    extracted_png = next(iter(result["assets"].values()))
+    extracted_pix = pymupdf.Pixmap(extracted_png)
+    assert (extracted_pix.width, extracted_pix.height) == (1000, 470)
+
+
+def test_convert_pdf_bytes_preserves_native_resolution_with_alpha_smask():
+    native_pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1000, 470), True)
+    native_pix.clear_with(255)
+    png_bytes = native_pix.tobytes("png")
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((54, 80), "Alpha masked chart")
+        page.insert_image(pymupdf.Rect(54, 200, 504, 387.5), stream=png_bytes)
+        assert any(img[1] for img in page.get_images(full=True))
+        pdf_bytes = pdf.tobytes()
+
+    result = convert_pdf_bytes(pdf_bytes)
+    assert result["assets"]
+    extracted_png = next(iter(result["assets"].values()))
+    extracted_pix = pymupdf.Pixmap(extracted_png)
+    assert (extracted_pix.width, extracted_pix.height) == (1000, 470)
+    assert not extracted_pix.alpha

@@ -13,7 +13,7 @@ import pymupdf
 from app.pdf_graphics import normalize_rules
 from app.headings import parse_heading
 
-PIPELINE_VERSION = "pdf-continuous-md-v5"
+PIPELINE_VERSION = "pdf-continuous-md-v7"
 
 
 def edges(values, tolerance=2):
@@ -578,6 +578,45 @@ def verify_structure(document, characters):
     return issues
 
 
+def _extract_image_asset_png(pdf: pymupdf.Document, native: pymupdf.Page, bbox: list[float]) -> bytes:
+    """Extract lossless native raster pixmap when bbox maps cleanly to a single opaque image; else render at high DPI."""
+    target = pymupdf.Rect(bbox)
+    has_overlaid_text = bool(native.get_text("words", clip=target))
+    if not has_overlaid_text and target.get_area() > 0:
+        overlapping: list[tuple[int, int, pymupdf.Rect]] = []
+        seen_xrefs: set[int] = set()
+        for img in native.get_images(full=True):
+            xref, smask = int(img[0]), int(img[1] or 0)
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            for rect in native.get_image_rects(xref):
+                if (rect & target).get_area() > 0:
+                    overlapping.append((xref, smask, rect))
+        if len(overlapping) == 1:
+            xref, smask, rect = overlapping[0]
+            inter_area = (rect & target).get_area()
+            if (
+                inter_area / max(target.get_area(), 1e-6) >= 0.92
+                and inter_area / max(rect.get_area(), 1e-6) >= 0.92
+            ):
+                try:
+                    base = pymupdf.Pixmap(pdf, xref)
+                    if base.width >= 32 and base.height >= 32:
+                        pix = pymupdf.Pixmap(base, pymupdf.Pixmap(pdf, smask)) if smask > 0 else base
+                        if pix.alpha or pix.n not in (1, 3):
+                            with pymupdf.open() as tmp_doc:
+                                tmp_page = tmp_doc.new_page(width=pix.width, height=pix.height)
+                                tmp_page.insert_image(tmp_page.rect, pixmap=pix)
+                                return tmp_page.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False).tobytes("png")
+                        return pix.tobytes("png")
+                except Exception:
+                    pass
+
+    scale = max(1.0, min(3.0, 2400.0 / max(target.width, target.height, 1.0)))
+    return native.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=target, alpha=False).tobytes("png")
+
+
 def convert_pdf_bytes(content: bytes, include_assets: bool = True) -> dict:
     """Create a verifiable continuous Markdown before any model request."""
     layout = extract_layout(content)
@@ -605,7 +644,7 @@ def convert_pdf_bytes(content: bytes, include_assets: bool = True) -> dict:
             for i, bbox in enumerate(page["images"], 1):
                 name = f"assets/p{page['page']:04d}-image{i}.png"
                 if include_assets:
-                    assets[name] = native.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), clip=pymupdf.Rect(bbox), alpha=False).tobytes("png")
+                    assets[name] = _extract_image_asset_png(pdf, native, bbox)
     document = assemble(layout)
     for event in document["events"]:
         if event.get("kind") == "separate_tables" or event.get("uncertain_row"):

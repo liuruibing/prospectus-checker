@@ -72,23 +72,35 @@
                   <div class="task-action-links">
                     <router-link class="task-detail-link" :to="detailLink(task)">查看详情<i class="el-icon-arrow-right" /></router-link>
                     <button
-                      type="button"
-                      class="task-rerun-button"
-                      :disabled="['queued', 'running'].includes(task.status) || rerunningId === task.job_id"
-                      @click="rerunTask(task)"
-                    >
-                      <i :class="rerunningId === task.job_id ? 'el-icon-loading' : 'el-icon-refresh-right'" />
-                      {{ rerunningId === task.job_id ? '提交中' : '重新核对' }}
-                    </button>
-                    <button
+                      v-if="['queued', 'running'].includes(task.status)"
                       type="button"
                       class="task-delete-button"
-                      :disabled="['queued', 'running'].includes(task.status) || deletingId === task.job_id"
-                      @click="deleteTask(task)"
+                      :disabled="cancellingId === task.job_id"
+                      @click="cancelTask(task)"
                     >
-                      <i :class="deletingId === task.job_id ? 'el-icon-loading' : 'el-icon-delete'" />
-                      {{ deletingId === task.job_id ? '删除中' : '删除' }}
+                      <i :class="cancellingId === task.job_id ? 'el-icon-loading' : 'el-icon-video-pause'" />
+                      {{ cancellingId === task.job_id ? '停止中' : '停止' }}
                     </button>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="task-rerun-button"
+                        :disabled="rerunningId === task.job_id"
+                        @click="rerunTask(task)"
+                      >
+                        <i :class="rerunningId === task.job_id ? 'el-icon-loading' : 'el-icon-refresh-right'" />
+                        {{ rerunningId === task.job_id ? '提交中' : '重新核对' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="task-delete-button"
+                        :disabled="deletingId === task.job_id"
+                        @click="deleteTask(task)"
+                      >
+                        <i :class="deletingId === task.job_id ? 'el-icon-loading' : 'el-icon-delete'" />
+                        {{ deletingId === task.job_id ? '删除中' : '删除' }}
+                      </button>
+                    </template>
                   </div>
                 </td>
               </tr>
@@ -114,7 +126,7 @@ export default {
   data() {
     return {
       tasks: [], total: 0, loading: false, error: "", keyword: "", workflowId: "", status: "", resultStatus: "", reportDates: [], page: 1, pageSize: 10,
-      uploadVisible: false, rerunningId: "", deletingId: "", selectedJobIds: [], batchDeleting: false, clockNow: Date.now(), pollTimer: null, clockTimer: null, requestId: 0, refreshing: false,
+      uploadVisible: false, rerunningId: "", cancellingId: "", deletingId: "", selectedJobIds: [], batchDeleting: false, clockNow: Date.now(), pollTimer: null, clockTimer: null, requestId: 0, refreshing: false,
       workflowTypes: [{ value: "product-summary-verification", label: "产品概要" }, { value: "prospectus-periodic-comparison", label: "招募说明书" }],
       states: [{ value: "queued", label: "排队中" }, { value: "running", label: "核对中" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" }],
       results: [{ value: "MATCH", label: "一致" }, { value: "MISMATCH", label: "存在差异" }, { value: "UNRESOLVED", label: "待人工复核" }],
@@ -189,6 +201,29 @@ export default {
         this.$message.error(typeof detail === "string" ? detail : "重新核对失败，请重试。");
       } finally {
         this.rerunningId = "";
+      }
+    },
+    async cancelTask(task) {
+      if (!task || !task.job_id || this.cancellingId) return;
+      try {
+        await this.$confirm("确认停止当前正在执行的核对任务？", "停止任务", {
+          confirmButtonText: "停止",
+          cancelButtonText: "取消",
+          type: "warning",
+        });
+      } catch (_) {
+        return;
+      }
+      this.cancellingId = task.job_id;
+      try {
+        await axios.post("/api/jobs/" + encodeURIComponent(task.job_id) + "/cancel");
+        this.$message.success("已停止核对任务");
+        await this.fetchTasks();
+      } catch (error) {
+        const detail = error.response && error.response.data && error.response.data.detail;
+        this.$message.error(typeof detail === "string" ? detail : "停止失败，请重试。");
+      } finally {
+        this.cancellingId = "";
       }
     },
     async deleteTask(task) {

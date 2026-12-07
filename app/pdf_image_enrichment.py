@@ -9,9 +9,11 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
+import pymupdf
+
 from app.ai import make_provider
 
-ENRICHMENT_VERSION = "pdf-image-enrichment-v1"
+ENRICHMENT_VERSION = "pdf-image-enrichment-v2"
 
 IMAGE_OCR_SYSTEM_PROMPT = """你是专业的金融法律文档与基金信息披露图表结构化识别助手。
 你的任务是将 PDF 页面中裁切出的图表或图片，结合其前后文标题，准确转换为结构化的 Markdown 内容。
@@ -22,6 +24,7 @@ IMAGE_OCR_SYSTEM_PROMPT = """你是专业的金融法律文档与基金信息披
    - 保留图内标题、副标题、单位（如 %、元、万元）以及数据截止日期（例如：`数据截止日期：2025-12-31`）。
    - 将图例、饼图分类占比、柱状图/折线图数据整理为标准的 Markdown 表格。
    - **极其重要**：若柱状图/折线图下方或内部附带了嵌套数据表，请**严格按数据表中的精确数字、正负号和百分号**输出，绝不要凭柱子高度目测估算。
+   - 若请求中同时附带了完整原图与局部放大图，请以局部放大图逐位交叉核对倾斜或密集小字（特别是 `0/6/8/9`、`2/4`、`3/5/8`、`1/7`、小数点与负号 `-`），并将重叠区域去重合并为唯一完整的数据表。
    - 若为饼图且各分项为占比，请核对数字清晰度与百分号；不要编造图中不存在的文字。
 3. 若图片本身是扫描表格或截图文字，请完整还原为 Markdown 表格或段落，忠实保留原文与数字。
 4. 只输出最终的 Markdown 内容（或 `<!-- decorative-image -->`），不要添加解释性前后缀或 ```markdown 代码块包裹。"""
@@ -117,6 +120,29 @@ def _cache_key(image_bytes: bytes, context: dict[str, str], namespace: dict[str,
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _build_vision_image_inputs(image_bytes: bytes) -> list[bytes]:
+    """Attach overlapping horizontal zoomed crops for wide dense charts (e.g. 10-year bar charts)."""
+    try:
+        with pymupdf.open(stream=image_bytes, filetype="png") as doc:
+            if doc.page_count < 1:
+                return [image_bytes]
+            page = doc[0]
+            w = float(page.rect.width)
+            h = float(page.rect.height)
+            if w < 600 or h < 150 or (w / h) < 1.65:
+                return [image_bytes]
+            tiles: list[bytes] = []
+            for x0_ratio, x1_ratio in ((0.0, 0.42), (0.29, 0.71), (0.58, 1.0)):
+                clip = pymupdf.Rect(w * x0_ratio, 0.0, w * x1_ratio, h)
+                zoom = max(1.5, min(2.5, 1600.0 / max(clip.width, clip.height, 1.0)))
+                tiles.append(
+                    page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False).tobytes("png")
+                )
+            return [image_bytes, *tiles]
+    except Exception:
+        return [image_bytes]
+
+
 async def _recognize_single_image(
     *,
     asset: str,
@@ -138,16 +164,23 @@ async def _recognize_single_image(
         except (OSError, ValueError):
             pass
 
+    vision_images = _build_vision_image_inputs(image_bytes)
     prompt_parts = [f"物理页码：第 {page} 页", f"图片资源：{asset}"]
     if context.get("before"):
         prompt_parts.append(f"图片上方相邻文本/标题：\n{context['before']}")
     if context.get("after"):
         prompt_parts.append(f"图片下方相邻文本：\n{context['after']}")
     prompt_parts.append("请识别该图片中的图表、图例、数据截止日期、数据表或文字，并转换为准确的 Markdown。")
+    if len(vision_images) > 1:
+        prompt_parts.append(
+            f"注：本次共附带 {len(vision_images)} 张图，第 1 张为完整原图（用于确认全局标题、图例、坐标轴和年份顺序），"
+            f"第 2–{len(vision_images)} 张为原图从左到右的重叠局部放大图。请务必结合局部放大图逐位核对倾斜或密集小数字"
+            "（特别是 0/6/8/9、2/4、3/5/8、1/7 及负号），并合并去重重叠年份后输出唯一完整表格。"
+        )
     user_prompt = "\n\n".join(prompt_parts)
 
     try:
-        raw = await provider.generate_multimodal_text(IMAGE_OCR_SYSTEM_PROMPT, user_prompt, [image_bytes])
+        raw = await provider.generate_multimodal_text(IMAGE_OCR_SYSTEM_PROMPT, user_prompt, vision_images)
         extracted = _normalize_ocr_markdown(str(raw))
         record = {
             "asset": asset,
@@ -470,12 +503,13 @@ async def enrich_catalogue_reader_context(
     package: dict[str, Any],
     *,
     provider: Any | None = None,
+    allowed_assets: set[str] | None = None,
 ) -> dict[str, Any]:
     """Backfill VLM chart/figure Markdown into a bound reader_context."""
     reader_context = catalogue.get("reader_context")
     if not isinstance(reader_context, dict):
         return catalogue
-    enriched = await enrich_package_images(package, provider=provider)
+    enriched = await enrich_package_images(package, provider=provider, allowed_assets=allowed_assets)
     extractions = enriched.get("image_extractions", [])
     extractions_by_asset = {
         item["asset"]: item["markdown"]
@@ -487,6 +521,7 @@ async def enrich_catalogue_reader_context(
             **catalogue,
             "reader_context": {
                 **reader_context,
+                "archive_path": package.get("archive_path"),
                 "image_extractions": extractions,
                 "image_ocr_status": enriched.get("image_ocr_status"),
             },
@@ -510,6 +545,7 @@ async def enrich_catalogue_reader_context(
         **({"source_count": total_sources} if "source_count" in catalogue else {}),
         "reader_context": {
             **reader_context,
+            "archive_path": package.get("archive_path"),
             "markdown": enriched["reader_markdown"],
             "logical_units": updated_units,
             "image_extractions": extractions,

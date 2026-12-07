@@ -190,6 +190,26 @@ class ProductSummaryState(TypedDict, total=False):
     result: dict[str, Any]
 
 
+def _summary_ocr_allowed_assets(role: str, package: dict[str, Any]) -> set[str] | None:
+    """Only OCR charts in summary docs or scanned NO_TEXT_LAYER pages of reference docs."""
+    if role in {"product_summary", "previous_product_summary"}:
+        return None
+    no_text_pages = {
+        int(w["page"])
+        for w in (package.get("warnings") or [])
+        if isinstance(w, dict) and w.get("code") == "NO_TEXT_LAYER" and w.get("page")
+    }
+    if not no_text_pages:
+        return set()
+    return {
+        str(block["asset"])
+        for block in ((package.get("source_map") or {}).get("blocks") or [])
+        if block.get("kind") == "image"
+        and block.get("asset")
+        and int(block.get("page") or 0) in no_text_pages
+    }
+
+
 def _performance_document(doc: dict[str, Any], facts: dict[str, Any], role: str) -> dict[str, Any]:
     info = dict(doc.get("document_info") or {})
     info.update({key: facts[key] for key in ("fund_name", "fund_code", "fund_codes", "report_subtype", "report_quarter")
@@ -273,8 +293,13 @@ class ProductSummaryVerificationWorkflow:
                 for doc in documents.values()
             ))
             enriched_catalogues = await asyncio.gather(*(
-                enrich_catalogue_reader_context(catalogue, package, provider=context.provider)
-                for catalogue, package in zip(catalogues, packages)
+                enrich_catalogue_reader_context(
+                    catalogue,
+                    package,
+                    provider=context.provider,
+                    allowed_assets=_summary_ocr_allowed_assets(role, package),
+                )
+                for role, catalogue, package in zip(documents, catalogues, packages)
             ))
             source_catalogues = dict(zip(documents, enriched_catalogues))
             if context.trace_callback:
@@ -676,6 +701,11 @@ def _stub_eligible_for_performance_rule(
         subtype = str(stub["document_info"].get("report_subtype") or "").strip().lower()
         if subtype in {"interim", "semiannual", "semi_annual"}:
             return False
+        if subtype == "quarterly":
+            period_end = str(stub["document_info"].get("period_end") or "").strip()
+            quarter = stub["document_info"].get("report_quarter")
+            if quarter in {1, 2, 3} or (not period_end.endswith("-12-31") and quarter != 4):
+                return False
     return True
 
 
@@ -742,6 +772,33 @@ async def _check_performance(
                         "当前未匹配到年度报告或第四季度报告，未核对逐年度基金业绩（如需核对请补充上传对应年度报告或 Q4 季报）。"
                         if rule_id == "performance.annual_performance"
                         else "当前未匹配到适用的定期报告，未核对该项基金业绩。"
+                    ),
+                ))
+        prospectus_preflight = preflight.get("prospectus") or {}
+        perf_interval = prospectus_preflight.get("performance_period_end_interval") or {}
+        if (
+            "performance.since_inception" in eligible
+            and perf_interval.get("start")
+            and perf_interval.get("start") == perf_interval.get("end")
+        ):
+            prospectus_perf_end = str(perf_interval["start"])
+            stubs_by_pre_role = dict(candidate_stubs)
+            candidate_ends = [
+                str((stubs_by_pre_role.get(role_id) or {}).get("document_info", {}).get("period_end") or "").strip()
+                for role_id in pre_roles_by_rule.get("performance.since_inception", ())
+            ]
+            if candidate_ends and all(candidate_ends) and prospectus_perf_end not in candidate_ends:
+                since_plan = eligible.pop("performance.since_inception")
+                pre_roles_by_rule.pop("performance.since_inception", None)
+                rendered_ends = "、".join(sorted(set(candidate_ends)))
+                skipped.append(indicator(
+                    "performance.since_inception",
+                    since_plan["display_title"],
+                    "UNRESOLVED",
+                    (
+                        f"招募说明书净值表现截止日为 {prospectus_perf_end}，当前上传的定期报告期末"
+                        f"（{rendered_ends}）均不匹配，无法核对成立以来累计业绩"
+                        f"（请补充上传截至 {prospectus_perf_end} 的定期报告）。"
                     ),
                 ))
         if not eligible:
@@ -1009,13 +1066,22 @@ class InvestmentComparisonWorkflow:
             return {"periodic_report": result}
 
         async def analyze_performance(state: ComparisonState) -> dict[str, Any]:
+            context = state["context"]
+            get_stream_writer()({
+                "event": "workflow.progress",
+                "data": {"runId": getattr(context, "run_id", None), "stage": "fund_performance", "step_status": "running", "message": "正在核对基金业绩"},
+            })
             output = await _check_performance(
-                state["context"],
+                context,
                 state["payload"],
                 state["preflight"],
                 convert_fn=state.get("convert_fn"),
                 pages_cache=state.get("pages_cache"),
             )
+            get_stream_writer()({
+                "event": "workflow.progress",
+                "data": {"runId": getattr(context, "run_id", None), "stage": "fund_performance", "step_status": "completed", "message": "基金业绩核对完成"},
+            })
             return {"performance_output": output}
 
         async def compare(state: ComparisonState) -> dict[str, Any]:

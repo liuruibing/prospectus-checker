@@ -207,6 +207,37 @@ def test_source_batches_bind_rows_to_their_matching_markdown_subsection():
     assert batches[0]["rows"][0]["source_id"] == "active-row"
 
 
+def test_source_batches_pack_continued_pages_with_matching_headers_or_headerless_continuation():
+    context = {"section_markdown": "# 十一、基金的业绩\n## （一）基金净值表现\n<table></table>"}
+    records = {
+        "r1": {"source_id": "r1", "page": 10, "source_ref": {"table": 0, "row": 1}, "cells": ["2022", "1.0%"]},
+        "r2": {"source_id": "r2", "page": 11, "source_ref": {"table": 0, "row": 1}, "cells": ["2023", "2.0%"]},
+        "r3": {"source_id": "r3", "page": 12, "source_ref": {"table": 0, "row": 0}, "cells": ["2024", "3.0%"]},
+        # Separate table on same page 12 must not merge into table 0
+        "r4": {"source_id": "r4", "page": 12, "source_ref": {"table": 1, "row": 1}, "cells": ["2024", "4.0%"]},
+        # Consecutive page 13 with different header must start a new batch
+        "r5": {"source_id": "r5", "page": 13, "source_ref": {"table": 0, "row": 1}, "cells": ["其它", "5.0%"]},
+    }
+    hdr = ["阶段", "净值增长率"]
+    tables = {
+        10: [{"matrix": [hdr, ["2022", "1.0%"]]}],
+        11: [{"matrix": [hdr, ["2023", "2.0%"]]}],
+        12: [
+            {"matrix": [["2024", "3.0%"]]},  # headerless continuation
+            {"matrix": [hdr, ["2024", "4.0%"]]},  # separate table 1 on page 12
+        ],
+        13: [{"matrix": [["项目", "数值"], ["其它", "5.0%"]]}],
+    }
+
+    batches = source_catalogue_batches(context, records, tables, max_chars=24000)
+
+    assert len(batches) == 3
+    assert [r["source_id"] for r in batches[0]["rows"]] == ["r1", "r2", "r3"]
+    assert [r["page"] for r in batches[0]["rows"]] == [10, 11, 12]
+    assert [r["source_id"] for r in batches[1]["rows"]] == ["r4"]
+    assert [r["source_id"] for r in batches[2]["rows"]] == ["r5"]
+
+
 def test_batch_merge_marks_missing_source_rows_and_merges_scope_conservatively():
     records = {"a": {}, "b": {}, "c": {}}
     merged = merge_source_batch_modules([

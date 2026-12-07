@@ -267,3 +267,94 @@ def test_inject_image_sources_deduplicates_subcrops_and_suppresses_axis_fragment
     pages, chapters, _ = _inject_image_sources(catalogue, extractions)
     assert any(source["source_id"] == "axis_1" for source in pages[0]["sources"])
     assert "axis_1" in chapters[0]["source_ids"]
+
+
+def test_build_vision_image_inputs_and_prompt_for_wide_chart(tmp_path: Path) -> None:
+    import pymupdf
+    from app.pdf_image_enrichment import _build_vision_image_inputs
+
+    wide_pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1000, 470), False)
+    wide_pix.clear_with(240)
+    wide_png = wide_pix.tobytes("png")
+
+    small_pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 300, 300), False)
+    small_pix.clear_with(240)
+    small_png = small_pix.tobytes("png")
+
+    assert len(_build_vision_image_inputs(b"fake-non-png")) == 1
+    assert len(_build_vision_image_inputs(small_png)) == 1
+
+    wide_inputs = _build_vision_image_inputs(wide_png)
+    assert len(wide_inputs) == 4
+    assert wide_inputs[0] == wide_png
+    for tile in wide_inputs[1:]:
+        tile_pix = pymupdf.Pixmap(tile)
+        assert tile_pix.width >= 600
+        assert tile_pix.height >= 700
+
+    pkg = {
+        "markdown": "## (三) 最近十年净值增长率\n\n![原图：物理页 2](assets/p0002-image1.png)\n",
+        "reader_markdown": "## (三) 最近十年净值增长率\n\n![原图：物理页 2](assets/p0002-image1.png)\n",
+        "assets": {"assets/p0002-image1.png": wide_png},
+        "archive_path": str(tmp_path / "archive-wide"),
+        "source_map": {
+            "original_segments": {"s1": {"text": "(三) 最近十年净值增长率", "page": 2}},
+            "blocks": [
+                {"kind": "text", "page": 2, "segments": ["s1"]},
+                {"kind": "image", "page": 2, "bbox": [54, 420, 504, 607.5], "asset": "assets/p0002-image1.png"},
+            ],
+        },
+    }
+    provider = _FakeVisionProvider({
+        "p0002-image1.png": "| 年份 | 净值增长率 |\n|---|---:|\n| 2019 | 38.02% |",
+    })
+    enriched = asyncio.run(enrich_package_images(pkg, provider=provider))
+    assert enriched["image_ocr_status"] == "COMPLETED"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["image_count"] == 4
+    assert "重叠局部放大图" in provider.calls[0]["user_prompt"]
+
+
+def test_enrich_catalogue_reader_context_respects_allowed_assets_and_summary_scope(tmp_path: Path) -> None:
+    from app.runtime import _summary_ocr_allowed_assets
+
+    pkg = _sample_package(tmp_path / "archive-cat-scope")
+    cat = {
+        "pages": [{"page": 2, "sources": []}],
+        "reader_context": {
+            "markdown": pkg["reader_markdown"],
+            "logical_units": [
+                {"kind": "image", "page": 2, "markdown": "![原图：物理页 2](assets/p0002-image1.png)"},
+            ],
+        },
+    }
+    provider = _FakeVisionProvider({
+        "p0002-image1.png": "| 资产类别 | 占比 |\n|---|---:|\n| 权益投资 | 99.13% |",
+        "p0002-image2.png": "<!-- decorative-image -->",
+    })
+
+    skipped = asyncio.run(enrich_catalogue_reader_context(cat, pkg, provider=provider, allowed_assets=set()))
+    assert len(provider.calls) == 0
+    assert skipped["reader_context"]["image_extractions"] == []
+
+    scoped = asyncio.run(
+        enrich_catalogue_reader_context(cat, pkg, provider=provider, allowed_assets={"assets/p0002-image1.png"})
+    )
+    assert len(provider.calls) == 1
+    assert "p0002-image1.png" in provider.calls[0]["user_prompt"]
+    assert "权益投资" in scoped["reader_context"]["markdown"]
+
+    assert _summary_ocr_allowed_assets("product_summary", pkg) is None
+    assert _summary_ocr_allowed_assets("previous_product_summary", pkg) is None
+    assert _summary_ocr_allowed_assets("prospectus", pkg) == set()
+
+    scanned_pkg = {
+        "warnings": [{"page": 2, "code": "NO_TEXT_LAYER"}],
+        "source_map": {
+            "blocks": [
+                {"kind": "image", "page": 1, "asset": "assets/p0001-logo.png"},
+                {"kind": "image", "page": 2, "asset": "assets/p0002-scan.png"},
+            ]
+        },
+    }
+    assert _summary_ocr_allowed_assets("periodic_report", scanned_pkg) == {"assets/p0002-scan.png"}

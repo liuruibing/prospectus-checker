@@ -771,6 +771,23 @@ async def _process_job(job_id: str, workflow_id: str, context: WorkflowContext) 
             "warning_count": len(result.get("warnings", [])),
             "preflight_status": (result.get("preflight") or {}).get("status"),
         })
+    except asyncio.CancelledError:
+        if active_stage in steps:
+            steps[active_stage] = "interrupted"
+        for step, step_status in steps.items():
+            if step_status == "running":
+                steps[step] = "interrupted"
+        _update_job(
+            job_id,
+            status="failed",
+            stage="interrupted",
+            message="任务已手动取消",
+            steps=dict(steps),
+            error="任务已被用户取消",
+            completed_at=_utc_now(),
+        )
+        AUDIT_STORE.record_event(job_id, "job_cancelled", {"stage": active_stage})
+        raise
     except Exception as exc:
         AUDIT_STORE.write_artifact(job_id, "errors/traceback.txt", traceback.format_exc())
         error = _comparison_http_error(exc)
@@ -1250,6 +1267,59 @@ def _delete_job_record(job_id: str) -> None:
     with JOB_LOCK:
         JOBS.pop(job_id, None)
     AUDIT_STORE.delete_task(job_id)
+
+
+def _mark_job_interrupted(job_id: str, job: dict | None = None, active_stage: str | None = None) -> None:
+    with JOB_LOCK:
+        live_job = JOBS.get(job_id)
+        target = live_job if live_job is not None else (dict(job) if isinstance(job, dict) else AUDIT_STORE.load_job(job_id))
+        if target is None:
+            return
+        steps = dict(target.get("steps") or {})
+        if active_stage and active_stage in steps:
+            steps[active_stage] = "interrupted"
+        for step, step_status in steps.items():
+            if step_status == "running":
+                steps[step] = "interrupted"
+        now = _utc_now()
+        target.update({
+            "status": "failed",
+            "stage": "interrupted",
+            "message": "任务已手动取消",
+            "steps": steps,
+            "error": "任务已被用户取消",
+            "completed_at": now,
+            "updated_at": now,
+        })
+        AUDIT_STORE.save_job(job_id, target)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_comparison_job(job_id: str) -> dict:
+    with JOB_LOCK:
+        job = JOBS.get(job_id)
+        task = JOB_TASKS.get(job_id)
+    if job is None:
+        try:
+            job = AUDIT_STORE.load_job(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if job is None:
+        raise HTTPException(status_code=404, detail="核对任务不存在")
+    if job.get("status") not in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail="任务已结束，无需取消")
+
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.sleep(0)
+        with JOB_LOCK:
+            still_active = (JOBS.get(job_id) or {}).get("status") in {"queued", "running"}
+        if still_active:
+            _mark_job_interrupted(job_id, job)
+    else:
+        _mark_job_interrupted(job_id, job)
+        AUDIT_STORE.record_event(job_id, "job_cancelled", {"stale": True})
+    return {"cancelled": True, "job_id": job_id, "status": "interrupted"}
 
 
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(_require_admin_token)])
