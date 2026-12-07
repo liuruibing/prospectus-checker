@@ -987,3 +987,66 @@ def test_combined_ab_share_group_matches_annual_report_and_merged_fee_columns():
     }
     fee_facts = _fee_table_facts(fee_cat, policy, [])
     assert [(f["category"], f["value"]) for f in fee_facts] == [("管理费", "0.70%"), ("审计费用", "80,000.00元")]
+
+
+def test_chart_ratio_header_peizhi_bili_triggers_regional_exclusion_and_asset_match():
+    policy = load_policy()
+    summary_cat = {
+        "pages": [{
+            "sources": [
+                {"source_id": "s_sec", "page": 2, "raw_text": "(二) 投资组合资产配置图表/区域配置图表", "bbox": [1, 1, 2, 2]},
+                {
+                    "source_id": "img1",
+                    "page": 2,
+                    "source_kind": "image_ocr",
+                    "locator": "assets/p0002-image1.png",
+                    "raw_text": "### 投资组合资产配置图表（2025年9月30日）\n\n| 资产类别 | 配置比例 |\n|---|---:|\n| 固定收益投资 | 96.06% |\n| 其他资产 | 3.94% |",
+                    "bbox": [10, 10, 200, 200],
+                },
+            ]
+        }],
+        "reader_context": {
+            "status": "READY",
+            "verification": {"ok": True},
+            "logical_units": [
+                {"kind": "text", "markdown": "## (二) 投资组合资产配置图表/区域配置图表"},
+                {"kind": "image", "markdown": "![原图](assets/p0002-image1.png)"},
+            ],
+        },
+    }
+    report_cat = {
+        "pages": [{
+            "sources": [
+                {"source_id": "r_hdr_lbl", "page": 8, "raw_text": "项目", "row_source_ids": ["r_hdr_lbl", "r_hdr_val"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_hdr_val", "page": 8, "raw_text": "占基金总资产的比例(%)", "row_source_ids": ["r_hdr_lbl", "r_hdr_val"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_num1", "page": 8, "raw_text": "3", "row_source_ids": ["r_num1", "r_lbl1", "r_val1"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_lbl1", "page": 8, "raw_text": "固定收益投资", "row_source_ids": ["r_num1", "r_lbl1", "r_val1"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_val1", "page": 8, "raw_text": "96.06", "row_source_ids": ["r_num1", "r_lbl1", "r_val1"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_num2", "page": 8, "raw_text": "9", "row_source_ids": ["r_num2", "r_lbl2", "r_val2"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_lbl2", "page": 8, "raw_text": "其他资产", "row_source_ids": ["r_num2", "r_lbl2", "r_val2"], "bbox": [1, 1, 2, 2]},
+                {"source_id": "r_val2", "page": 8, "raw_text": "3.94", "row_source_ids": ["r_num2", "r_lbl2", "r_val2"], "bbox": [1, 1, 2, 2]},
+            ]
+        }],
+        "reader_context": {
+            "status": "READY",
+            "verification": {"ok": True},
+            "logical_units": [{
+                "kind": "table",
+                "pages": [8],
+                "source_ids": ["r_hdr_lbl", "r_hdr_val", "r_num1", "r_lbl1", "r_val1", "r_num2", "r_lbl2", "r_val2"],
+                "markdown": "| 序号 | 项目 | 占基金总资产的比例(%) |\n|---|---|---|\n| 3 | 固定收益投资 | 96.06 |\n| 9 | 其他资产 | 3.94 |",
+            }],
+        },
+    }
+    rules = [
+        {"item_id": "asset_allocation_chart", "label": "资产配置图", "module_id": "investment", "execution_plan": {"source_selection": {"primary_role": "periodic_report"}}},
+        {"item_id": "regional_allocation_chart", "label": "区域配置图", "module_id": "investment", "execution_plan": {"source_selection": {"primary_role": "periodic_report"}}},
+    ]
+    documents = {
+        "product_summary": doc(fund_code="040009", share_class="A", compiled_date="2025-12-15", sent_date="2025-12-16"),
+        "periodic_report": doc(fund_code="040009", share_class=None, report_subtype="quarterly", period_end="2025-09-30", sent_date="2025-10-28"),
+    }
+    res = prechecked_disclosures(rules, documents, {"product_summary": summary_cat, "periodic_report": report_cat}, policy)
+    assert res["asset_allocation_chart"]["status"] == "MATCH"
+    assert res["regional_allocation_chart"]["status"] == "NOT_APPLICABLE"
+

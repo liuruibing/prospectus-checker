@@ -413,20 +413,23 @@ def render_catalogue(records: dict[str, dict]) -> str:
 
 
 def _markdown_table_heading_contexts(markdown: str) -> list[tuple[list[str], set[tuple[str, ...]]]]:
-    """Return each Markdown table with the heading path active at that table."""
+    """Return each Markdown table with the heading and caption path active at that table."""
     lines = markdown.splitlines()
     heading_stack: list[tuple[int, str]] = []
+    pending_captions: list[str] = []
     tables: list[tuple[list[str], set[tuple[str, ...]]]] = []
     index = 0
     while index < len(lines):
         line = lines[index]
-        heading = re.match(r"^(#{1,6})\s+\S", line.strip())
+        stripped = line.strip()
+        heading = re.match(r"^(#{1,6})\s+\S", stripped)
         if heading:
             level = len(heading.group(1))
             while heading_stack and heading_stack[-1][0] >= level:
                 heading_stack.pop()
-            heading_stack.append((level, line.strip()))
-        if "<table" in line.lower():
+            heading_stack.append((level, stripped))
+            pending_captions.clear()
+        elif "<table" in stripped.lower():
             block = [line]
             while "</table>" not in block[-1].lower() and index + 1 < len(lines):
                 index += 1
@@ -436,7 +439,17 @@ def _markdown_table_heading_contexts(markdown: str) -> list[tuple[list[str], set
                 tuple(normalize_text(cell) for cell in row if normalize_text(cell))
                 for row in rows
             }
-            tables.append(([entry[1] for entry in heading_stack], signatures))
+            tables.append(([*[entry[1] for entry in heading_stack], *pending_captions], signatures))
+            pending_captions.clear()
+        elif (
+            stripped
+            and not stripped.startswith(("<!--", "![", "---", "|"))
+            and not re.match(r"^第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?$", stripped)
+            and not re.match(r"^(?:注(?:释)?|说明)\s*[：:]", stripped)
+            and not stripped.endswith(("。", "；", ";"))
+            and len(stripped) <= 120
+        ):
+            pending_captions = [*pending_captions, stripped][-3:]
         index += 1
     return tables
 

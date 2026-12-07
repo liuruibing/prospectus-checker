@@ -2326,6 +2326,35 @@ def test_absent_investment_fast_path_skips_when_siblings_present_and_keyword_abs
     ) is None
 
 
+def test_needs_annual_benchmark_supplement_only_when_benchmark_omitted():
+    records = {
+        "r1": {
+            "source_id": "r1",
+            "fields": {
+                "nav_growth_rate": {"raw_text": "7.46%"},
+                "benchmark_return_rate": {"raw_text": "8.32%"},
+            },
+        }
+    }
+    missing_benchmark_module = {
+        "rows": [{"row_key": "2024|A", "fields": {"nav_growth_rate": {"raw_text": "7.46%"}}}]
+    }
+    present_benchmark_module = {
+        "rows": [{
+            "row_key": "2024|A",
+            "fields": {
+                "nav_growth_rate": {"raw_text": "7.46%"},
+                "benchmark_return_rate": {"raw_text": "8.32%"},
+            },
+        }]
+    }
+    assert extraction._needs_annual_benchmark_supplement("performance.annual_performance", False, records, missing_benchmark_module) is True
+    assert extraction._needs_annual_benchmark_supplement("performance.annual_performance", True, records, missing_benchmark_module) is False
+    assert extraction._needs_annual_benchmark_supplement("performance.annual_performance", False, records, present_benchmark_module) is False
+    assert extraction._needs_annual_benchmark_supplement("performance.since_inception", False, records, missing_benchmark_module) is False
+
+
+
 
 
 

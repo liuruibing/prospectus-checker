@@ -3003,6 +3003,112 @@ def _absent_investment_fast_path(
     return ({"rule_id": rule_id, "found": False, "rows": [], "disclosures": []}, {})
 
 
+_SYSTEM_PREAMBLE = (
+    "你是基金披露文件章节信息识别器。只处理指定章节，先读完整章节再按规则分类。"
+    "章节可跨页，行序和物理页不决定业务身份。横线保持为横线，不变为零。"
+    "逐行覆盖所有实际披露内容，包括合计和续页；不推断、不重算、不把目录当正文。"
+    "若章节以文字明确说明某范围没有披露数据，也要在 disclosures 返回事实状态、期间、适用范围、原文页码和逐字引用；不得因为 rows 为空而省略。"
+    "status 只能是 NO_DATA（原文明确表示该范围无数据）、NOT_DISCLOSED（该范围未披露）、UNCERTAIN（无法判断）；每条引用必须来自本章节。"
+    "模块未定位时，applicability 只能依据可核验的原文引用返回 NOT_APPLICABLE；章节或关键词搜索未命中不等于不适用，无法举证时返回 UNCERTAIN。"
+    "只有 applicability.status 为 NOT_APPLICABLE 且程序能在 PDF 原文定位其引用时，才将该模块作为目标文件范围外处理。"
+    "disclosures.scope 必须使用示例中的固定字段和语义值，不新增中文字段名或用整段标题作为键值。"
+    "不按市场拆分的章节范围用 all；不区分指数/积极投资时 investment_scope 用 all；前N名用 top_n 且 limit 为N，其余完整披露用 all。"
+    "period_end 根据章节期间或文档元数据原文确定，不用送出日期代替；正文未复述年份可结合明确的报告期间。"
+    "规则中的比对条件由后续程序执行，你仅提取当前文件的披露信息。"
+    "有表格数据时也必须识别顶层 scope：按模块规则确定投资范围、全量或前N名及limit，并填写每行的investment_scope；不要把整体投资误当成范围未知。"
+    "前N名是披露条数范围 disclosure_scope，不能写入逐行 investment_scope 或 market_scope。"
+    "只返回一个 JSON 对象，不输出 Markdown。"
+)
+
+_DOCUMENT_INFO_TASK = (
+    "附带 document_info：基金名、基金代码、披露日期、报告期末；日期用 YYYY-MM-DD。"
+    "报告期末依据正文明确报告期间，不能把封面更新日期或送出日期当作报告期末；找不到写 null。"
+)
+
+
+def _source_mode_task(rule_scope: str) -> str:
+    """Return the system task instructions for verified source-catalogue extraction."""
+    task = (
+        "源表行已由程序确认字段列。你只确认业务行身份、父子关系和统计范围。"
+        "每个源表 source_id 恰好返回一次，不合并、不遗漏、不补造。"
+        "无需生成 fields、金额、比例、页码或引用，程序会从源表取回。"
+        "执行计划声明且可从表格列映射的身份字段由程序从原始表格取回。"
+        "row_key 必须是跨文件稳定的业务身份标识；遵循当前规则对项目含义和名称对应的说明，规则明确为同一项目的不同原文名称必须使用同一标识。"
+        "规则未说明且无法从上下文确认身份时，不猜测同义关系，应保留待复核；不能只按序号或数值相同来确定身份。"
+        "row_key 不直接复制原文行名；"
+        "parent_key 必须引用父行的 row_key。row_label 始终保留该行原文标签。"
+    )
+    if rule_scope == "historical_performance":
+        task += (
+            "严禁输出「份额组1」「份额组2」等占位名称；"
+            "必须依据【章节标题上下文】、表前标题或独立份额列填写实际基金份额名称（如 A类/B类 或完整份额简称）。"
+        )
+    return task
+
+
+def _build_source_batch_prompts(
+    source_batches: list[dict[str, Any]],
+    *,
+    role: str,
+    filename: str,
+    rule_id: str,
+    rule_text: str,
+    schema: dict[str, Any],
+    metadata_text: str,
+    rule_scope: str,
+) -> list[str]:
+    """Format deterministic source-catalogue batches with heading context and row budgets."""
+    prompts: list[str] = []
+    schema_json = json.dumps(schema, ensure_ascii=False)
+    for batch_index, batch in enumerate(source_batches, start=1):
+        batch_source = (
+            "【章节标题上下文】\n" + "\n".join(batch["section_headings"])
+            + "\n【当前逻辑表表头】\n" + json.dumps(batch["table"], ensure_ascii=False)
+            + "\n【本批源表行；每个 source_id 仅返回一次】\n"
+            + json.dumps(batch["rows"], ensure_ascii=False, separators=(",", ":"))
+        )
+        batch_task = (
+            f"当前为第 {batch_index}/{len(source_batches)} 批。只分类本批列出的源表行；"
+            "章节标题和表头提供语义上下文，不代表额外源行。每个本批 source_id 恰好返回一次，"
+            "不得补入其他批次行。父子关系无法从本批及标题上下文确认时留空，不猜测。"
+        )
+        if rule_scope == "historical_performance":
+            batch_task += (
+                "严禁输出「份额组1」「份额组2」等占位名称；"
+                "必须从【章节标题上下文】中的分组标题或表前小标题提取实际基金份额名称。"
+            )
+        prompts.append(
+            f"文档角色：{role}；文件：{filename}。\n模块：{rule_id}。\n【模块规则】\n"
+            f"{rule_text}\n【JSON 结构】\n{schema_json}\n"
+            f"{batch_task}\n{batch_source}\n【文档元数据原文，仅用于确认报告期间】\n{metadata_text}"
+        )
+    return prompts
+
+
+def _needs_annual_benchmark_supplement(
+    rule_id: str,
+    source_mode: bool,
+    records: dict[str, dict[str, Any]],
+    module: dict[str, Any],
+) -> bool:
+    """Return True when annual performance fell back to free-text and omitted benchmark values parsed in records."""
+    if rule_id != "performance.annual_performance" or source_mode or not records:
+        return False
+    records_have_benchmark = any(
+        isinstance((rec.get("fields") or {}).get("benchmark_return_rate"), dict)
+        and str(rec["fields"]["benchmark_return_rate"].get("raw_text") or "").strip()
+        for rec in records.values()
+    )
+    if not records_have_benchmark:
+        return False
+    return not any(
+        isinstance((row.get("fields") or {}).get("benchmark_return_rate"), dict)
+        and str(row["fields"]["benchmark_return_rate"].get("raw_text") or "").strip()
+        for row in (module.get("rows") or [])
+        if isinstance(row, dict)
+    )
+
+
 async def _extract_chapters(
     filename, role, provider, contexts, pages, rule_texts, tables, header_maps,
     candidate_numbers, trace_callback, force_refresh, document_hash, document,
@@ -3101,16 +3207,7 @@ async def _extract_chapters(
                 "【章节 Markdown，包含续页、表注与子章节】\n" + context.get("section_markdown", "")
                 + "\n【PDF 源表行】\n" + render_catalogue(records)
             )
-            task = (
-                "源表行已由程序确认字段列。你只确认业务行身份、父子关系和统计范围。"
-                "每个源表 source_id 恰好返回一次，不合并、不遗漏、不补造。"
-                "无需生成 fields、金额、比例、页码或引用，程序会从源表取回。"
-                "执行计划声明且可从表格列映射的身份字段由程序从原始表格取回。"
-                "row_key 必须是跨文件稳定的业务身份标识；遵循当前规则对项目含义和名称对应的说明，规则明确为同一项目的不同原文名称必须使用同一标识。"
-                "规则未说明且无法从上下文确认身份时，不猜测同义关系，应保留待复核；不能只按序号或数值相同来确定身份。"
-                "row_key 不直接复制原文行名；"
-                "parent_key 必须引用父行的 row_key。row_label 始终保留该行原文标签。"
-            )
+            task = _source_mode_task(rule_scope)
         else:
             schema.update(_module_retry_schema(active_rule))
             numbers = {page["physical_page"] for page in context.get("physical_pages", [])} or candidate_numbers
@@ -3124,6 +3221,11 @@ async def _extract_chapters(
                 "规则未说明且无法从上下文确认身份时，不猜测同义关系，应保留待复核；不能只按序号或数值相同来确定身份。"
                 f"规则声明的行身份字段（{', '.join(identity_fields) or 'row_key'}）必须是标量，不能是对象。"
             )
+            if rule_id == "performance.annual_performance" and records:
+                task += (
+                    "若章节同时包含跨年财务指标表与带「业绩比较基准收益率」的净值表现比较表，不得只提取财务指标表，"
+                    "必须同时提取比较表中的「过去一年」行（含净值增长率与业绩比较基准收益率）及各适用年度行。"
+                )
             if prose_facts:
                 task += (
                     "本规则按段落事实抽取。每条事实的 raw_text、quote 与 row_quote 使用同一段连续原文，"
@@ -3135,27 +3237,9 @@ async def _extract_chapters(
             key: {"value": "原文值或 null", "page": 1, "quote": "逐字原文"}
             for key in ("fund_name", "fund_code", "disclosure_date", "period_end")
         }
-        task += (
-            "附带 document_info：基金名、基金代码、披露日期、报告期末；日期用 YYYY-MM-DD。"
-            "报告期末依据正文明确报告期间，不能把封面更新日期或送出日期当作报告期末；找不到写 null。"
-        )
+        task += _DOCUMENT_INFO_TASK
         source_text += "\n【文档元数据原文，仅用于确认报告期间，不作为本章节的披露引文】\n" + metadata_text
-        system = (
-            "你是基金披露文件章节信息识别器。只处理指定章节，先读完整章节再按规则分类。"
-            "章节可跨页，行序和物理页不决定业务身份。横线保持为横线，不变为零。"
-            "逐行覆盖所有实际披露内容，包括合计和续页；不推断、不重算、不把目录当正文。"
-            "若章节以文字明确说明某范围没有披露数据，也要在 disclosures 返回事实状态、期间、适用范围、原文页码和逐字引用；不得因为 rows 为空而省略。"
-            "status 只能是 NO_DATA（原文明确表示该范围无数据）、NOT_DISCLOSED（该范围未披露）、UNCERTAIN（无法判断）；每条引用必须来自本章节。"
-            "模块未定位时，applicability 只能依据可核验的原文引用返回 NOT_APPLICABLE；章节或关键词搜索未命中不等于不适用，无法举证时返回 UNCERTAIN。"
-            "只有 applicability.status 为 NOT_APPLICABLE 且程序能在 PDF 原文定位其引用时，才将该模块作为目标文件范围外处理。"
-            "disclosures.scope 必须使用示例中的固定字段和语义值，不新增中文字段名或用整段标题作为键值。"
-            "不按市场拆分的章节范围用 all；不区分指数/积极投资时 investment_scope 用 all；前N名用 top_n 且 limit 为N，其余完整披露用 all。"
-            "period_end 根据章节期间或文档元数据原文确定，不用送出日期代替；正文未复述年份可结合明确的报告期间。"
-            "规则中的比对条件由后续程序执行，你仅提取当前文件的披露信息。"
-            "有表格数据时也必须识别顶层 scope：按模块规则确定投资范围、全量或前N名及limit，并填写每行的investment_scope；不要把整体投资误当成范围未知。"
-            "前N名是披露条数范围 disclosure_scope，不能写入逐行 investment_scope 或 market_scope。"
-            "只返回一个 JSON 对象，不输出 Markdown。" + task
-        )
+        system = _SYSTEM_PREAMBLE + task
         prompt = f"文档角色：{role}；文件：{filename}。\n模块：{rule_id}。\n【模块规则】\n{rule_texts[rule_id]}\n【JSON 结构】\n{json.dumps(schema, ensure_ascii=False)}\n{source_text}"
         batch_prompts: list[str] = []
         source_batches = []
@@ -3202,23 +3286,11 @@ async def _extract_chapters(
         if source_mode and not fast_table_groups and len(system) + len(prompt) > SOURCE_BATCH_CHARS:
             source_batches = source_catalogue_batches(context, records, tables, SOURCE_BATCH_CHARS)
             if source_batches:
-                for batch_index, batch in enumerate(source_batches, start=1):
-                    batch_source = (
-                        "【章节标题上下文】\n" + "\n".join(batch["section_headings"])
-                        + "\n【当前逻辑表表头】\n" + json.dumps(batch["table"], ensure_ascii=False)
-                        + "\n【本批源表行；每个 source_id 仅返回一次】\n"
-                        + json.dumps(batch["rows"], ensure_ascii=False, separators=(",", ":"))
-                    )
-                    batch_task = (
-                        f"当前为第 {batch_index}/{len(source_batches)} 批。只分类本批列出的源表行；"
-                        "章节标题和表头提供语义上下文，不代表额外源行。每个本批 source_id 恰好返回一次，"
-                        "不得补入其他批次行。父子关系无法从本批及标题上下文确认时留空，不猜测。"
-                    )
-                    batch_prompts.append(
-                        f"文档角色：{role}；文件：{filename}。\n模块：{rule_id}。\n【模块规则】\n"
-                        f"{rule_texts[rule_id]}\n【JSON 结构】\n{json.dumps(schema, ensure_ascii=False)}\n"
-                        f"{batch_task}\n{batch_source}\n【文档元数据原文，仅用于确认报告期间】\n{metadata_text}"
-                    )
+                batch_prompts = _build_source_batch_prompts(
+                    source_batches, role=role, filename=filename, rule_id=rule_id,
+                    rule_text=rule_texts[rule_id], schema=schema,
+                    metadata_text=metadata_text, rule_scope=rule_scope,
+                )
         if batch_prompts and any(len(system) + len(item) > MAX_ANALYSIS_CHARS for item in batch_prompts):
             raise ValueError(f"PDF_ANALYSIS_LIMIT_EXCEEDED: {rule_id}; a source batch exceeds the configured limit")
         if not batch_prompts and len(system) + len(prompt) > MAX_ANALYSIS_CHARS:
@@ -3285,6 +3357,7 @@ async def _extract_chapters(
                     module = merge_source_batch_modules(parsed_modules, records)
                 else:
                     module = parsed_modules[0]
+                supplemented = False
                 if source_mode:
                     module = bind_sources(module, records, active_rule)
                     last_module = module
@@ -3294,6 +3367,38 @@ async def _extract_chapters(
                     module["rule_id"] = rule_id
                     if gaps and rule_scope != "historical_performance":
                         module["source_warnings"] = [f"章节有 {len(gaps)} 行未建立完整源表映射，需复核。"]
+                    if not hit and _needs_annual_benchmark_supplement(rule_id, source_mode, records, module):
+                        sup_batches = source_catalogue_batches(context, records, tables, SOURCE_BATCH_CHARS)
+                        if sup_batches:
+                            sup_row = {"source_id": "必须来自源表", "row_label": "原文行名", "row_key": None, "parent_key": None}
+                            sup_row.update({field: None for field in identity_fields if field not in sup_row})
+                            sup_schema = {
+                                "rule_id": rule_id, "found": True,
+                                "applicability": schema["applicability"],
+                                "scope": schema["scope"], "rows": [sup_row],
+                                "disclosures": schema["disclosures"],
+                                "document_info": schema["document_info"],
+                            }
+                            sup_system = _SYSTEM_PREAMBLE + _source_mode_task(rule_scope) + _DOCUMENT_INFO_TASK
+                            sup_prompts = _build_source_batch_prompts(
+                                sup_batches, role=role, filename=filename, rule_id=rule_id,
+                                rule_text=rule_texts[rule_id], schema=sup_schema,
+                                metadata_text=metadata_text, rule_scope=rule_scope,
+                            )
+                            if all(len(sup_system) + len(item) <= MAX_ANALYSIS_CHARS for item in sup_prompts):
+                                async def run_sup(sup_prompt: str) -> dict[str, Any]:
+                                    async with provider_semaphore:
+                                        resp = await provider.generate_text(sup_system, sup_prompt)
+                                    parsed_sup = _json_object(resp)
+                                    part = parsed_sup.get("module", parsed_sup)
+                                    if isinstance(parsed_sup.get("modules"), list):
+                                        part = next((it for it in parsed_sup["modules"] if it.get("rule_id") == rule_id), {})
+                                    return part if isinstance(part, dict) and isinstance(part.get("rows"), list) else {"rows": []}
+                                sup_parts = await asyncio.gather(*(run_sup(item) for item in sup_prompts))
+                                merged_sup = bind_sources(merge_source_batch_modules(sup_parts, records), records, active_rule)
+                                if merged_sup.get("rows") and not merged_sup.get("source_warnings"):
+                                    module["rows"] = [*module.get("rows", []), *merged_sup["rows"]]
+                                    supplemented = True
                 checked = _verify_module(document, pages, module, active_rule, rule_texts[rule_id],
                                          {p["physical_page"] for p in context.get("physical_pages", [])},
                                          context.get("section_markdown", ""), tables, header_maps)
@@ -3304,7 +3409,7 @@ async def _extract_chapters(
                 info, _ = _verify_metadata(document, pages, last_info)
                 if key and not hit and checked["status"] == "EXTRACTED":
                     try:
-                        cache_response = json.dumps({"module": module, "document_info": last_info}, ensure_ascii=False) if (source_batches or fast_table_groups) else responses[0]
+                        cache_response = json.dumps({"module": module, "document_info": last_info}, ensure_ascii=False) if (source_batches or fast_table_groups or supplemented) else responses[0]
                         cache.save(key, cache_response)
                     except OSError as cache_error:
                         _trace_event(trace_callback, "chapter_cache_write_failed", role=role,

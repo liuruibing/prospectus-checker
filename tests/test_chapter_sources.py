@@ -761,4 +761,37 @@ def test_source_gaps_ignores_date_subtitles_while_keeping_dated_numeric_rows():
     ]
 
 
+def test_source_batches_preserve_plain_text_share_captions_before_tables():
+    markdown = """# 十、基金的业绩
+## （一）基金净值表现
+华安稳定收益债券A 类基金份额净值增长率与同期业绩比较基准收益率比较表
+<table>
+<tr><td>阶段</td><td>份额净值增长率</td><td>业绩比较基准收益率</td></tr>
+<tr><td>2024-01-01 至 2024-12-31</td><td>7.46%</td><td>8.32%</td></tr>
+</table>
+华安稳定收益债券B 类基金份额净值增长率与同期业绩比较基准收益率比较表
+<table>
+<tr><td>阶段</td><td>份额净值增长率</td><td>业绩比较基准收益率</td></tr>
+<tr><td>2024-01-01 至 2024-12-31</td><td>7.03%</td><td>8.32%</td></tr>
+</table>"""
+    records = {
+        "a-row": {"source_id": "a-row", "page": 112, "source_ref": {"table": 0, "row": 1}, "cells": ["2024-01-01 至 2024-12-31", "7.46%", "8.32%"]},
+        "b-row": {"source_id": "b-row", "page": 113, "source_ref": {"table": 0, "row": 1}, "cells": ["2024-01-01 至 2024-12-31", "7.03%", "8.32%"]},
+    }
+    hdr = ["阶段", "份额净值增长率", "业绩比较基准收益率"]
+    tables = {
+        112: [{"matrix": [hdr, records["a-row"]["cells"]]}],
+        113: [{"matrix": [hdr, records["b-row"]["cells"]]}],
+    }
+
+    batches = source_catalogue_batches({"section_markdown": markdown}, records, tables, max_chars=24000)
+
+    assert len(batches) == 2
+    assert any("A 类" in h for h in batches[0]["section_headings"])
+    assert any("B 类" in h for h in batches[1]["section_headings"])
+    assert batches[0]["rows"][0]["source_id"] == "a-row"
+    assert batches[1]["rows"][0]["source_id"] == "b-row"
+
+
+
 

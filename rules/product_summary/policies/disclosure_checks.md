@@ -29,7 +29,7 @@
       "aliases": {"中国香港": ["香港", "香港特别行政区"], "中国台湾": ["台湾"]}
     }
   },
-  "portfolio_chart_ratio_headers": ["占比", "比例", "资产占比", "投资占比"],
+  "portfolio_chart_ratio_headers": ["占比", "比例", "配置比例", "资产占比", "投资占比"],
   "portfolio_total_labels": ["合计", "总计"],
   "verified_tables": {
     "fund_code": {
